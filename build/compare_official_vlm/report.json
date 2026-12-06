@@ -1,0 +1,18 @@
+{
+ "total": 2,
+ "pass": 2,
+ "fail": 0,
+ "error": 0,
+ "detail": {
+  "Mutual_Inductor": {
+   "verdict": "PASS",
+   "issues": [],
+   "notes": "Web 端复刻版在主体几何结构、部件构成及比例上与 Unity 官方预览保持一致，表面纹理与引脚差异符合预期豁免范围。"
+  },
+  "Relay_Component": {
+   "verdict": "PASS",
+   "issues": [],
+   "notes": "Web 端渲染忠实复刻了官方预览的几何结构、部件构成及配色，比例协调，无可见缺陷。"
+  }
+ }
+}
