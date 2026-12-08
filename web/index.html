@@ -9,6 +9,15 @@
     <div id="app">
       <canvas id="viewport"></canvas>
 
+      <div id="loading" class="loading">
+        <div class="loading-inner">
+          <div class="loading-logo"><span class="dot"></span>物实电路</div>
+          <div class="loading-bar"><div class="loading-bar-fill" id="loading-fill"></div></div>
+          <div class="loading-status" id="loading-status">正在准备场景…</div>
+          <div class="loading-hint">首次加载需下载房间与电路引擎，稍等片刻</div>
+        </div>
+      </div>
+
       <div id="brand"><span class="dot"></span><span>物实电路</span></div>
 
       <!-- left floating toolbar -->
@@ -40,9 +49,39 @@
 
       <div id="more-menu" class="card hidden">
         <button data-act="new">新建</button>
-        <button data-act="save">保存</button>
-        <button data-act="load">加载</button>
+        <button data-act="community">社区作品…</button>
+        <button data-act="save-work">保存到本地</button>
+        <button data-act="works">我的作品…</button>
+        <button data-act="export">导出 .plsave</button>
+        <button data-act="import">导入存档…</button>
       </div>
+
+      <!-- 社区作品面板 -->
+      <aside id="community-panel" class="card hidden">
+        <div class="works-head">
+          <span class="works-title">社区电路作品</span>
+          <button id="community-close" class="works-x" aria-label="关闭">×</button>
+        </div>
+        <div class="community-toolbar">
+          <select id="community-sort">
+            <option value="0">最新</option>
+            <option value="1">最热</option>
+          </select>
+          <button id="community-refresh" class="btn">刷新</button>
+        </div>
+        <div class="works-list" id="community-list">
+          <div class="works-empty">加载中…</div>
+        </div>
+      </aside>
+
+      <!-- 本地作品面板 -->
+      <aside id="works-panel" class="card hidden">
+        <div class="works-head">
+          <span class="works-title">我的作品</span>
+          <button id="works-close" class="works-x" aria-label="关闭">×</button>
+        </div>
+        <div class="works-list" id="works-list"></div>
+      </aside>
 
       <!-- bottom component sheet -->
       <section id="palette" class="sheet">

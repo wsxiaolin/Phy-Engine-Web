@@ -12,3 +12,25 @@ __pycache__/
 
 # Unity 源参照 dump（65MB 原始数据，本地留存不入库）
 build/refdump/
+
+# 本地诊断/验证临时产物（不提交）
+web/shot_now.mjs
+web/shot_multi.mjs
+web/shot_bbox.mjs
+web/shot_orbit.mjs
+web/_diag_room.mjs
+web/_diag_frontz.mjs
+web/verify_features.mjs
+web/verify_comm_direct.mjs
+web/verify_e2e.mjs
+web/verify_loading.png
+web/verify_menu.png
+web/verify_community.png
+web/verify_community_loaded.png
+web/shot_now.png
+web/shot_wide.png
+web/shot_top.png
+web/shot_back.png
+web/room_*.png
+web/diag_*.png
+web/room_diag_*.png

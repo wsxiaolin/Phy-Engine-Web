@@ -7,6 +7,9 @@ import { Experiment, defaultProps } from "./state.js";
 import { initEngine, Engine } from "./engine.js";
 import { byId, isSupported, WIRE_COLORS } from "./catalog.js";
 import { METER_MODELS, MULTIMETER_MODES, expandMeters, meterStatistics, multimeterDisplay, pinWiredOf, pointerAngle } from "./meters.js";
+import { setLoading } from "./loading.js";
+import { saveAutosave, loadAutosave, saveWork, listWorks, deleteWork } from "./storage.js";
+import { queryExperiments, getExperiment, toLocalDoc } from "./community.js";
 
 const SNAP = 0; // Unity has no grid snapping; free continuous placement.
 const TABLE_HALF_X = 0.74;
@@ -41,8 +44,9 @@ export class App {
     this._simTimer = null;
   }
 
-  async init() {
+  async init(onReady) {
     const t0 = performance.now();
+    this._onReady = onReady;
     this.ui.buildPalette(
       (item) => {
         // 拖拽/惯性滚动结束后的 compat click 不当点选（防误开幽灵）
@@ -59,11 +63,22 @@ export class App {
     this.bindPointer();
     this.bindPaletteDrag();
     window.addEventListener("resize", () => this.onResize());
+    setLoading(40, "正在加载房间…");
     await loadRoom(this.world.roomGroup);
+    setLoading(70, "正在启动电路引擎…");
     await initEngine();
     this.firstFrameMs = performance.now() - t0;
     this.ui.setPerf(`首屏 ${this.firstFrameMs.toFixed(0)} ms`);
     this.loop();
+    // 等首帧真正渲染出画面后再收起加载占位，杜绝“空加载”。
+    requestAnimationFrame(() =>
+      requestAnimationFrame(async () => {
+        try {
+          await this.restoreAutosave();
+        } catch {}
+        this._onReady?.();
+      }),
+    );
   }
 
   bindUI() {
@@ -118,11 +133,19 @@ export class App {
     menu.querySelectorAll("button").forEach((b) => {
       b.onclick = () => {
         menu.classList.add("hidden");
-        if (b.dataset.act === "new") this.reset();
-        else if (b.dataset.act === "save") this.save();
-        else if (b.dataset.act === "load") file.click();
+        const act = b.dataset.act;
+        if (act === "new") this.reset();
+        else if (act === "community") this.openCommunityPanel();
+        else if (act === "save-work") this.saveToLocal();
+        else if (act === "works") this.openWorksPanel();
+        else if (act === "export") this.save();
+        else if (act === "import") file.click();
       };
     });
+    document.getElementById("works-close")?.addEventListener("click", () => this.closeWorksPanel());
+    document.getElementById("community-close")?.addEventListener("click", () => this.closeCommunityPanel());
+    document.getElementById("community-refresh")?.addEventListener("click", () => this.loadCommunityList());
+    document.getElementById("community-sort")?.addEventListener("change", () => this.loadCommunityList());
 
     document.getElementById("btn-back").onclick = () => this.ui.toast("返回");
     document.getElementById("btn-ar").onclick = () => this.ui.toast("AR 预览暂未开放");
@@ -134,8 +157,8 @@ export class App {
   // 长按左下角摇杆恢复默认视角（Unity CircuitCamera oblique45 预设）
   resetView() {
     const { camera, controls } = this.world;
-    camera.position.set(0, 2.15, 1.35);
-    controls.target.set(0, TABLE_Y + 0.3, -0.45);
+    camera.position.copy(this.world.DEFAULT_CAM);
+    controls.target.copy(this.world.DEFAULT_TARGET);
     controls.update();
   }
 
@@ -1204,7 +1227,10 @@ export class App {
 
   scheduleSimulate() {
     clearTimeout(this._simTimer);
-    this._simTimer = setTimeout(() => this.simulate(false), 120);
+    this._simTimer = setTimeout(() => {
+      this.simulate(false);
+      this.autosave();
+    }, 120);
   }
 
   simulate(verbose) {
@@ -1326,6 +1352,7 @@ export class App {
 
   // ---- persistence -----------------------------------------------------
 
+  // 导出为 .plsave 文件
   save() {
     const blob = new Blob([JSON.stringify(this.experiment.toPlsave(), null, 1)], { type: "application/json" });
     const a = document.createElement("a");
@@ -1336,14 +1363,195 @@ export class App {
     this.ui.toast("已导出 circuit.plsave");
   }
 
-  async loadJson(root) {
-    this.reset();
+  // 临时自动存档：任何改动后写入 localStorage，刷新可恢复
+  autosave() {
+    saveAutosave(this.experiment.toPlsave());
+  }
+
+  // 恢复上次自动存档（若存在）
+  async restoreAutosave() {
+    const a = loadAutosave();
+    if (!a?.doc) return false;
+    try {
+      await this.applyDoc(a.doc, { toast: false });
+      this.ui.toast("已恢复上次编辑的电路");
+      return true;
+    } catch (e) {
+      console.warn("restore autosave failed", e);
+      return false;
+    }
+  }
+
+  // 保存为一个具名本地作品
+  saveToLocal() {
+    const def = "电路 " + new Date().toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+    const name = (window.prompt("保存作品名称", def) || "").trim();
+    if (!name) return;
+    const entry = saveWork(name, this.experiment.toPlsave());
+    if (entry) this.ui.toast(`已保存「${name}」`);
+    else this.ui.toast("保存失败：本地存储空间不足");
+  }
+
+  openWorksPanel() {
+    this.renderWorks();
+    document.getElementById("works-panel")?.classList.remove("hidden");
+  }
+
+  closeWorksPanel() {
+    document.getElementById("works-panel")?.classList.add("hidden");
+  }
+
+  renderWorks() {
+    const list = document.getElementById("works-list");
+    if (!list) return;
+    list.innerHTML = "";
+    const works = listWorks();
+    if (!works.length) {
+      const empty = document.createElement("div");
+      empty.className = "works-empty";
+      empty.textContent = "还没有本地作品，点右侧「+ → 保存到本地」即可";
+      list.appendChild(empty);
+      return;
+    }
+    for (const w of works) {
+      const row = document.createElement("div");
+      row.className = "work-row";
+      const info = document.createElement("div");
+      info.className = "work-info";
+      const nm = document.createElement("div");
+      nm.className = "work-name";
+      nm.textContent = w.name;
+      const meta = document.createElement("div");
+      meta.className = "work-meta";
+      const count = (() => {
+        try {
+          const s = typeof w.doc?.Experiment?.StatusSave === "string" ? JSON.parse(w.doc.Experiment.StatusSave) : w.doc?.Experiment?.StatusSave;
+          return (s?.Elements || []).length || 0;
+        } catch {
+          return 0;
+        }
+      })();
+      meta.textContent = `${count} 个元件 · ${new Date(w.savedAt).toLocaleString("zh-CN")}`;
+      info.append(nm, meta);
+      const load = document.createElement("button");
+      load.className = "btn work-load";
+      load.textContent = "加载";
+      load.onclick = async () => {
+        await this.applyDoc(w.doc, { toast: true });
+        this.closeWorksPanel();
+      };
+      const del = document.createElement("button");
+      del.className = "btn danger work-del";
+      del.textContent = "删除";
+      del.onclick = () => {
+        deleteWork(w.id);
+        this.renderWorks();
+      };
+      row.append(info, load, del);
+      list.appendChild(row);
+    }
+  }
+
+  // 载入一份 .plsave 文档（外部导入 / 本地作品 / 自动存档共用）
+  async applyDoc(root, { toast = true } = {}) {
+    for (const id of [...this.elementObjects.keys()]) this.deleteElement(id);
+    this.experiment.clear();
+    this.select(null);
     const exp = Experiment.fromPlsave(root);
+    // 社区/引擎存档的元件 y 常为 0（Unity 元件局部坐标），本项目把元件摆在桌面
+    // TABLE_Y 上；统一归一到桌面高度，避免元件陷进桌子里。
+    for (const el of exp.elements) el.position.y = TABLE_Y;
     this.experiment = exp;
     for (const el of exp.elements) await this.instantiate(el);
     this.syncWires();
     this.simulate(false);
-    this.ui.toast(`已加载 ${exp.elements.length} 个元件`);
+    this.autosave();
+    if (toast) this.ui.toast(`已加载 ${exp.elements.length} 个元件`);
+  }
+
+  async loadJson(root) {
+    await this.applyDoc(root, { toast: true });
+  }
+
+  // ---- community (plweb-skill) ----------------------------------------
+
+  openCommunityPanel() {
+    document.getElementById("community-panel")?.classList.remove("hidden");
+    this.loadCommunityList();
+  }
+
+  closeCommunityPanel() {
+    document.getElementById("community-panel")?.classList.add("hidden");
+  }
+
+  setCommunityStatus(text, isError = false) {
+    const list = document.getElementById("community-list");
+    if (!list) return;
+    list.innerHTML = "";
+    const d = document.createElement("div");
+    d.className = "works-empty" + (isError ? " error" : "");
+    d.textContent = text;
+    list.appendChild(d);
+  }
+
+  async loadCommunityList() {
+    const sort = Number(document.getElementById("community-sort")?.value || 0);
+    this.setCommunityStatus("正在获取社区作品…");
+    try {
+      const items = await queryExperiments({ category: "Experiment", take: 18, sort });
+      const list = document.getElementById("community-list");
+      list.innerHTML = "";
+      const circuits = items.filter((it) => Number(it.Type) === 0 && it.ContentID);
+      if (!circuits.length) {
+        this.setCommunityStatus("暂时没有可加载的电路作品");
+        return;
+      }
+      for (const it of circuits) this.renderCommunityRow(list, it);
+    } catch (e) {
+      this.setCommunityStatus("社区加载失败：" + (e.message || e) + "（需经开发/预览代理访问）", true);
+    }
+  }
+
+  renderCommunityRow(list, it) {
+    const row = document.createElement("div");
+    row.className = "work-row";
+    const info = document.createElement("div");
+    info.className = "work-info";
+    const nm = document.createElement("div");
+    nm.className = "work-name";
+    nm.textContent = it.Subject || "（无标题）";
+    const meta = document.createElement("div");
+    meta.className = "work-meta";
+    const author = it.User?.Nickname || "匿名";
+    meta.textContent = `${author} · ★${it.Stars || 0} · ${it.Comments || 0}评`;
+    info.append(nm, meta);
+    const load = document.createElement("button");
+    load.className = "btn work-load";
+    load.textContent = "加载";
+    load.onclick = () => this.loadCommunityExperiment(it.ContentID, load);
+    row.append(info, load);
+    list.appendChild(row);
+  }
+
+  async loadCommunityExperiment(contentId, btn) {
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "加载中…";
+    }
+    try {
+      const data = await getExperiment(contentId);
+      const doc = toLocalDoc(data);
+      await this.applyDoc(doc, { toast: false });
+      this.closeCommunityPanel();
+      this.ui.toast(`已载入社区作品 · ${data.status.Elements.length} 个元件`);
+    } catch (e) {
+      this.ui.toast("载入失败：" + (e.message || e));
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "加载";
+      }
+    }
   }
 
   // ---- loop ------------------------------------------------------------

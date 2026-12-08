@@ -17,21 +17,25 @@ export function initScene(canvas) {
   renderer.toneMappingExposure = 0.88;
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0xdfe7f1);
+  // 天空渐变：窗外应看到明亮的天光，而非一块死板的纯色。
+  scene.background = makeSkyTexture(renderer);
 
   // Image-based lighting for realistic wood / metal / plastic.
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
   scene.environmentIntensity = 0.6;
 
-  // Unity CircuitCamera oblique45 preset: FoV 30°, pitch 50°, distance 1.4,
-  // vision center = table center + (0, 0.3, -0.45).
-  // cam pos = center - forward*1.4 where forward pitches 50° down toward -Z side.
-  const camera = new THREE.PerspectiveCamera(30, window.innerWidth / window.innerHeight, 0.02, 100);
-  camera.position.set(0, 2.15, 1.35);
+  // Default circuit camera. Keep the Unity oblique45 spirit (looking down onto the
+  // table toward the -Z back wall, window daylight behind the viewer) but pull back
+  // a little and raise the aim so the table no longer dominates the lower frame and
+  // the desk + wall composition reads naturally instead of cropped.
+  const DEFAULT_CAM = new THREE.Vector3(0, 2.35, 1.9);
+  const DEFAULT_TARGET = new THREE.Vector3(0, TABLE_Y + 0.18, -0.55);
+  const camera = new THREE.PerspectiveCamera(32, window.innerWidth / window.innerHeight, 0.02, 100);
+  camera.position.copy(DEFAULT_CAM);
 
   const controls = new OrbitControls(camera, renderer.domElement);
-  controls.target.set(0, TABLE_Y + 0.3, -0.45);
+  controls.target.copy(DEFAULT_TARGET);
   controls.enableDamping = true;
   controls.dampingFactor = 0.08;
   controls.maxPolarAngle = Math.PI * 0.49;
@@ -76,7 +80,26 @@ export function initScene(canvas) {
   const roomGroup = new THREE.Group();
   scene.add(roomGroup);
 
-  return { renderer, scene, camera, controls, roomGroup };
+  return { renderer, scene, camera, controls, roomGroup, DEFAULT_CAM, DEFAULT_TARGET };
+}
+
+// Vertical-gradient sky texture used as the scene background so windows reveal a
+// bright, believable outdoor sky instead of a flat fill colour.
+function makeSkyTexture(renderer) {
+  const c = document.createElement("canvas");
+  c.width = 4;
+  c.height = 256;
+  const ctx = c.getContext("2d");
+  const g = ctx.createLinearGradient(0, 0, 0, 256);
+  g.addColorStop(0.0, "#8fbfe8"); // zenith
+  g.addColorStop(0.45, "#c3ddf2");
+  g.addColorStop(0.8, "#e6eef5");
+  g.addColorStop(1.0, "#f3efe6"); // warm horizon
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 4, 256);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 
@@ -102,12 +125,82 @@ export async function loadRoom(roomGroup) {
         o.material.roughness = 0.82;
         o.material.metalness = 0.08;
         o.material.envMapIntensity = 0.4;
+      } else if (o.material?.name === "玻璃") {
+        // 原 GLB 玻璃 alpha=0 → 完全隐形，窗外只剩一块死板底色（“外面的光很奇怪”）。
+        // 给一层极淡的冷色 tints，保留透明但能捕捉一点环境反光，像真实玻璃。
+        o.material.transparent = true;
+        o.material.opacity = 0.14;
+        o.material.color?.setHex(0xbcd3e6);
+        o.material.roughness = 0.05;
+        o.material.metalness = 0.0;
+        o.material.envMapIntensity = 1.0;
+        o.castShadow = false;
+      } else if (o.material?.name === "Persiana") {
+        // 百叶帘/窗帘原用同一套偏白自发光材质，看起来像发光墙板。
+        // 按节点名区分：Curtain 用布艺暖灰、Persiana 用浅米色亚光布，均去自发光。
+        const isCurtain = /curtain/i.test(o.name || "");
+        const base = new THREE.MeshStandardMaterial({
+          color: isCurtain ? 0xc9d2dd : 0xe4ddce,
+          roughness: 0.96,
+          metalness: 0.0,
+          side: THREE.DoubleSide,
+        });
+        o.material.dispose?.();
+        o.material = base;
+      } else if (o.material?.name === "door-0") {
+        // 门原为纯白 → 与墙同色像一块空白。换成木色门板 + 略降反光。
+        o.material.roughness = 0.8;
+        o.material.metalness = 0.0;
+        o.material.color?.setHex(0x8a6a48);
+      } else if (o.material?.name === "Windows") {
+        // 窗框/窗棂保持浅色，提亮使其像被日光照射的窗框（非自发光面板）。
+        o.material.emissive?.setHex(0x000000);
+        o.material.roughness = 0.7;
+        o.material.metalness = 0.0;
       }
     }
   });
   roomGroup.add(root);
+  addOutdoorBackdrop(roomGroup);
   addRoomDecor(roomGroup, root);
   return root;
+}
+
+// 窗外天空背景板：不能只靠 scene.background（相机朝向 -Z 时看不到窗墙）。
+// 在 +Z 墙外侧放一块大的天空渐变面，正对室内；从任何角度看窗外都是明亮天光，
+// 配合玻璃的淡冷色 tint 形成“窗里有光”的观感。
+function addOutdoorBackdrop(roomGroup) {
+  const c = document.createElement("canvas");
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext("2d");
+  const g = ctx.createLinearGradient(0, 0, 0, 256);
+  g.addColorStop(0.0, "#9cc6ea");
+  g.addColorStop(0.5, "#d3e6f4");
+  g.addColorStop(0.78, "#eef3f2");
+  g.addColorStop(0.9, "#dfe6d8"); // 远处地面/树影的暖绿
+  g.addColorStop(1.0, "#c8d3bf");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 256, 256);
+  // 几团柔和的远树/云点缀，避免纯渐变太假
+  ctx.globalAlpha = 0.5;
+  ctx.fillStyle = "#bfd6c2";
+  for (const [x, y, w, h] of [[30, 168, 70, 26], [150, 158, 90, 30], [95, 175, 60, 22]]) {
+    ctx.beginPath();
+    ctx.ellipse(x, y, w / 2, h / 2, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide, toneMapped: false });
+  // 放到 +Z 窗墙外侧（房间 z 上限约 2.93），略大以覆盖整个窗洞视野。
+  const sky = new THREE.Mesh(new THREE.PlaneGeometry(8, 5), mat);
+  sky.name = "outdoor-sky";
+  sky.position.set(0.35, 1.7, 3.35);
+  sky.rotation.y = Math.PI; // 面向室内（-Z）
+  sky.renderOrder = -1;
+  roomGroup.add(sky);
 }
 
 // 房间软装（程序化建模，纯色无贴图）：地毯、挂画、矮柜书堆、壁灯、绿植。

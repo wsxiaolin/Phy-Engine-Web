@@ -61,6 +61,27 @@ export default defineConfig({
     host: true,
     port: 5173,
     allowedHosts: [".monkeycode-ai.online"],
+    proxy: {
+      // 社区 API 不允许浏览器跨域，开发/预览时经 Vite 代理转发。
+      "/community-api": {
+        target: "https://physics-api-cn.turtlesim.com",
+        changeOrigin: true,
+        secure: false,
+        rewrite: (p) => p.replace(/^\/community-api/, ""),
+      },
+    },
+  },
+  preview: {
+    host: true,
+    port: 4173,
+    proxy: {
+      "/community-api": {
+        target: "https://physics-api-cn.turtlesim.com",
+        changeOrigin: true,
+        secure: false,
+        rewrite: (p) => p.replace(/^\/community-api/, ""),
+      },
+    },
   },
   build: {
     target: "esnext",
