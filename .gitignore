@@ -34,3 +34,8 @@ web/shot_back.png
 web/room_*.png
 web/diag_*.png
 web/room_diag_*.png
+web/verify_ui.mjs
+web/_checkbox.mjs
+web/_checkbox2.mjs
+web/verify_drawer.png
+web/verify_inspector.png

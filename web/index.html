@@ -18,46 +18,61 @@
         </div>
       </div>
 
-      <div id="brand"><span class="dot"></span><span>物实电路</span></div>
+      <!-- top drag handle -->
+      <div id="top-handle"></div>
 
       <!-- left floating toolbar -->
       <div id="left-tools" class="toolcol left">
         <button class="tool" id="btn-back" title="返回" aria-label="返回">
-          <svg viewBox="0 0 24 24" width="22" height="22"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <svg viewBox="0 0 24 24" width="26" height="26"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
         <button class="tool" id="btn-ar" title="AR" aria-label="AR">
-          <svg viewBox="0 0 24 24" width="22" height="22"><path d="M12 3l7 4v10l-7 4-7-4V7z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M12 3v8m0 0l7-4m-7 4l-7-4m7 4v8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+          <svg viewBox="0 0 24 24" width="26" height="26"><path d="M12 2.6l8 4.2v10.4l-8 4.2-8-4.2V6.8z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M4 6.8l8 4.2 8-4.2M12 11v10.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
         </button>
-        <button class="tool" id="btn-wire" title="连线颜色" aria-label="连线颜色">
-          <svg viewBox="0 0 24 24" width="22" height="22"><path d="M4 7h16M4 12h16M4 17h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="18" cy="17" r="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+        <button class="tool" id="btn-wire" title="连线" aria-label="连线">
+          <svg viewBox="0 0 24 24" width="26" height="26"><path d="M4 8h9a3 3 0 0 1 0 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M4 8h8M4 16h8M12 8v8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="17" cy="8" r="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="17" cy="16" r="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M14.6 8h-2M19.4 8h.1M14.6 16h-2M19.4 16h.1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
         </button>
       </div>
 
       <!-- right floating toolbar -->
       <div id="right-tools" class="toolcol right">
         <button class="tool" id="btn-pause" title="暂停 / 运行" aria-label="暂停">
-          <svg viewBox="0 0 24 24" width="22" height="22"><path d="M9 6v12M15 6v12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+          <svg viewBox="0 0 24 24" width="24" height="24"><path d="M9 6v12M15 6v12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>
         </button>
-        <button class="tool wide" id="btn-speed" title="仿真速度">1s/s</button>
+        <button class="tool clockbtn" id="btn-speed" title="仿真速度" aria-label="仿真速度">
+          <svg class="clock-ic" viewBox="0 0 24 24" width="26" height="26"><circle cx="12" cy="12" r="8.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 7.4V12l3.2 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span class="speed-label" id="speed-label">1s/s</span>
+        </button>
         <button class="tool" id="btn-more" title="更多" aria-label="更多">
-          <svg viewBox="0 0 24 24" width="22" height="22"><circle cx="6" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="18" cy="12" r="1.8" fill="currentColor"/></svg>
+          <svg viewBox="0 0 24 24" width="24" height="24"><circle cx="6" cy="12" r="1.9" fill="currentColor"/><circle cx="12" cy="12" r="1.9" fill="currentColor"/><circle cx="18" cy="12" r="1.9" fill="currentColor"/></svg>
         </button>
         <button class="tool big" id="btn-add" title="添加元件" aria-label="添加元件">
-          <svg viewBox="0 0 24 24" width="26" height="26"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>
+          <svg viewBox="0 0 24 24" width="30" height="30"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/></svg>
         </button>
       </div>
 
-      <div id="more-menu" class="card hidden">
-        <button data-act="new">新建</button>
-        <button data-act="community">社区作品…</button>
-        <button data-act="save-work">保存到本地</button>
-        <button data-act="works">我的作品…</button>
+      <!-- 右侧大抽屉菜单（对应客户端「未命名」菜单） -->
+      <aside id="more-menu" class="drawer hidden">
+        <div class="drawer-title">未命名</div>
+        <div class="drawer-rows">
+          <button class="drawer-row" data-act="share"><span>分享到</span><svg viewBox="0 0 24 24" width="22" height="22"><circle cx="18" cy="6" r="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="6" cy="12" r="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="18" cy="18" r="2.4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8.1 10.8l7.8-3.6M8.1 13.2l7.8 3.6" fill="none" stroke="currentColor" stroke-width="1.8"/></svg></button>
+          <button class="drawer-row" data-act="new"><span>清空桌面</span><svg viewBox="0 0 24 24" width="22" height="22"><rect x="4" y="6" width="13" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M17 9l3.5-2M17 12h4M17 15l3.5 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+          <button class="drawer-row" data-act="save-work"><span>保存到本地</span><svg viewBox="0 0 24 24" width="22" height="22"><path d="M5 4h11l3 3v13H5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M8 4v5h7V4M8 20v-6h8v6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button>
+          <button class="drawer-row" data-act="works"><span>从本地读取</span><svg viewBox="0 0 24 24" width="22" height="22"><path d="M12 15V4M8 8l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 14v5h14v-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button class="drawer-row" data-act="community"><span>社区作品</span><svg viewBox="0 0 24 24" width="22" height="22"><path d="M7 17a4 4 0 0 1 0-8 5 5 0 0 1 9.6-1.3A3.5 3.5 0 0 1 18 17z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M12 15v-4M10 13l2-2 2 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button class="drawer-row" data-act="publish"><span>发布作品</span><svg viewBox="0 0 24 24" width="22" height="22"><path d="M4 13v6h16v-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M12 16V4M7 8l5-4 5 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button class="drawer-row" data-act="io"><span>导入导出</span><svg viewBox="0 0 24 24" width="22" height="22"><path d="M4 17c3 1 6-2 9-6s6-4 7-2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M18 8l1.5 2.5M15 18l-1.5-1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+        </div>
+      </aside>
+
+      <!-- 导入导出子选项 -->
+      <div id="io-menu" class="card hidden">
         <button data-act="export">导出 .plsave</button>
         <button data-act="import">导入存档…</button>
       </div>
 
       <!-- 社区作品面板 -->
-      <aside id="community-panel" class="card hidden">
+      <aside id="community-panel" class="card panel hidden">
         <div class="works-head">
           <span class="works-title">社区电路作品</span>
           <button id="community-close" class="works-x" aria-label="关闭">×</button>
@@ -75,7 +90,7 @@
       </aside>
 
       <!-- 本地作品面板 -->
-      <aside id="works-panel" class="card hidden">
+      <aside id="works-panel" class="card panel hidden">
         <div class="works-head">
           <span class="works-title">我的作品</span>
           <button id="works-close" class="works-x" aria-label="关闭">×</button>
@@ -89,12 +104,29 @@
         <div class="cards" id="palette-cards"></div>
       </section>
 
-      <!-- camera joystick -->
+      <!-- bottom speed scrubber（抽屉菜单打开时显示，对应客户端底部时间轴） -->
+      <div id="speed-bar" class="speed-bar hidden">
+        <div class="speed-row">
+          <svg class="snail" viewBox="0 0 24 24" width="26" height="26"><path d="M14 15a5 5 0 1 1-6.5-6.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M14 15a3 3 0 1 1-3-3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M14 15h6M4 15h-1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <span class="speed-mark">10ms</span>
+          <input id="speed-slider" type="range" min="0" max="3" step="1" value="0" />
+          <span class="speed-mark">0.1s</span>
+          <span class="speed-mark">1s</span>
+          <svg class="rabbit" viewBox="0 0 24 24" width="26" height="26"><path d="M7 9c0-3 1-5 2-5s2 2 2 5M11 6c0-2 .5-3 1.5-3S14 5 13 8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="12" cy="13" r="4.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M16 15h4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        </div>
+      </div>
+
+      <!-- camera orbit gauge (bottom-left) -->
       <div id="joystick" title="拖动旋转视角"><div id="joystick-knob"></div></div>
 
-      <!-- inspector -->
-      <aside id="inspector" class="card hidden">
-        <div class="insp-title" id="insp-title">元件</div>
+      <!-- inspector / property panel -->
+      <aside id="inspector" class="card panel hidden">
+        <div class="insp-head">
+          <span class="insp-title" id="insp-title">元件</span>
+          <button class="insp-trash" id="btn-insp-del" aria-label="删除" title="删除">
+            <svg viewBox="0 0 24 24" width="22" height="22"><path d="M5 7h14M9 7V5h6v2M7 7l1 13h8l1-13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
         <div class="insp-rows" id="insp-rows"></div>
         <div class="insp-actions">
           <button id="btn-rotate" class="btn">旋转</button>

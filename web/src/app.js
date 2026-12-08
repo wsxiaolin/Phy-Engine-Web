@@ -36,7 +36,8 @@ export class App {
     this.wireColor = WIRE_COLORS[0].name;
     this.running = true;
 
-    this._selectBox = new THREE.BoxHelper(new THREE.Object3D(), 0x2f7de1);
+    this._selectBox3 = new THREE.Box3();
+    this._selectBox = new THREE.Box3Helper(this._selectBox3, 0x2f7de1);
     this._selectBox.visible = false;
     this.world.scene.add(this._selectBox);
 
@@ -115,31 +116,69 @@ export class App {
 
     this.speeds = ["1s/s", "2s/s", "0.5s/s", "0.2s/s"];
     this.speedIdx = 0;
-    const speed = document.getElementById("btn-speed");
-    speed.onclick = () => {
-      this.speedIdx = (this.speedIdx + 1) % this.speeds.length;
-      speed.textContent = this.speeds[this.speedIdx];
+    const speedLabel = document.getElementById("speed-label");
+    const speedSlider = document.getElementById("speed-slider");
+    const syncSpeed = () => {
+      if (speedLabel) speedLabel.textContent = this.speeds[this.speedIdx];
+      if (speedSlider) speedSlider.value = String(this.speedIdx);
     };
+    document.getElementById("btn-speed").onclick = () => {
+      this.speedIdx = (this.speedIdx + 1) % this.speeds.length;
+      syncSpeed();
+    };
+    speedSlider?.addEventListener("input", () => {
+      this.speedIdx = Number(speedSlider.value) || 0;
+      syncSpeed();
+    });
+    syncSpeed();
 
     const more = document.getElementById("btn-more");
     const menu = document.getElementById("more-menu");
+    const setDrawer = (open) => {
+      menu.classList.toggle("hidden", !open);
+      // 抽屉打开时收起元件抽屉、显示底部时间轴（与客户端一致）
+      this.ui.setPaletteOpen(!open);
+      document.getElementById("speed-bar")?.classList.toggle("hidden", !open);
+      if (!open) document.getElementById("io-menu")?.classList.add("hidden");
+    };
     more.onclick = (e) => {
       e.stopPropagation();
-      menu.classList.toggle("hidden");
+      setDrawer(menu.classList.contains("hidden"));
     };
+    const ioMenu = document.getElementById("io-menu");
     document.addEventListener("pointerdown", (e) => {
-      if (!menu.classList.contains("hidden") && !menu.contains(e.target) && e.target !== more) menu.classList.add("hidden");
+      if (menu.contains(e.target) || more.contains(e.target)) return;
+      if (ioMenu && !ioMenu.classList.contains("hidden") && ioMenu.contains(e.target)) return;
+      if (!menu.classList.contains("hidden")) setDrawer(false);
+      ioMenu?.classList.add("hidden");
     });
-    menu.querySelectorAll("button").forEach((b) => {
+    menu.querySelectorAll(".drawer-row").forEach((b) => {
       b.onclick = () => {
-        menu.classList.add("hidden");
         const act = b.dataset.act;
-        if (act === "new") this.reset();
+        if (act === "io") {
+          // 导入导出：就地弹出子选项，不关闭抽屉
+          const r = b.getBoundingClientRect();
+          if (ioMenu) {
+            ioMenu.style.top = `${r.top}px`;
+            ioMenu.style.bottom = "auto";
+            ioMenu.classList.toggle("hidden");
+          }
+          return;
+        }
+        setDrawer(false);
+        if (act === "share") this.ui.toast("分享功能暂未开放");
+        else if (act === "new") this.reset();
         else if (act === "community") this.openCommunityPanel();
+        else if (act === "publish") this.ui.toast("发布功能暂未开放（可先保存到本地）");
         else if (act === "save-work") this.saveToLocal();
         else if (act === "works") this.openWorksPanel();
-        else if (act === "export") this.save();
-        else if (act === "import") file.click();
+      };
+    });
+    ioMenu?.querySelectorAll("button").forEach((b) => {
+      b.onclick = () => {
+        ioMenu.classList.add("hidden");
+        if (b.dataset.act === "export") this.save();
+        else if (b.dataset.act === "import") file.click();
       };
     });
     document.getElementById("works-close")?.addEventListener("click", () => this.closeWorksPanel());
@@ -970,6 +1009,19 @@ export class App {
 
   // ---- selection / edit -----------------------------------------------
 
+  // 选中高亮框：只框选可见实体网格，排除隐藏的烧毁警示箭头（其几何高达 0.7m，
+  // 若被计入会把选中框撑得过大）。
+  _fitSelectBox(g) {
+    const box = this._selectBox3;
+    box.makeEmpty();
+    g.updateWorldMatrix(true, true);
+    g.traverse((o) => {
+      if (!o.isMesh || !o.visible || o === g.userData?.arrow) return;
+      box.expandByObject(o);
+    });
+    this._selectBox.visible = !box.isEmpty();
+  }
+
   select(target) {
     const id = target && typeof target === "object" ? target.userData.elementId : target;
     this.rails.selection = id;
@@ -983,7 +1035,7 @@ export class App {
     const g = this.elementObjects.get(id);
     const el = this.experiment.getElement(id);
     if (!g || !el) return;
-    this._selectBox.setFromObject(g);
+    this._fitSelectBox(g);
     this._selectBox.visible = true;
     this.showInspector(el);
   }
@@ -1037,11 +1089,30 @@ export class App {
   showInspector(el) {
     const rows = [];
     const supported = isSupported(el.modelId);
+    const st = el.statistics || {};
+    const powered = "电压" in st || "电流" in st || "状态" in st;
+
+    // 顶部状态行（对应客户端「尚未通电 / 已通电」）
+    rows.push({ type: "note", label: powered ? "已通电" : "尚未通电", value: "" });
+
+    // 输出读数（对应客户端 输出电压 / 输出电流 / 输出功率）
+    const fmt = (v, u) => {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return "";
+      const a = Math.abs(n);
+      const s = a >= 100 ? n.toFixed(0) : a >= 10 ? n.toFixed(1) : n.toFixed(2);
+      return `${s} ${u}`;
+    };
+    if ("电压" in st) rows.push({ type: "stat", label: "输出电压", value: fmt(st["电压"], "V") });
+    if ("电流" in st) rows.push({ type: "stat", label: "输出电流", value: fmt(st["电流"], "A") });
+    if ("功率" in st) rows.push({ type: "stat", label: "输出功率", value: fmt(st["功率"], "W") });
+    if ("状态" in st) rows.push({ type: "stat", label: "输出状态", value: st["状态"] ? "H" : "L" });
+
+    // 电学性质：可编辑参数
+    const propRows = [];
     for (const [k, v] of Object.entries(el.properties)) {
       if (el.modelId === "Multimeter" && k === "状态") {
-        // 18 档旋钮（Unity GetStatusData）：GLB 无 SwitchKnob 节点不可驱动
-        // 旋钮转角，档位以下拉呈现，屏显数字随档位实时切换。
-        rows.push({
+        propRows.push({
           label: "档位",
           value: Math.max(0, Math.min(17, Math.round(Number(v) || 0))),
           type: "select",
@@ -1053,7 +1124,7 @@ export class App {
         });
         continue;
       }
-      rows.push({
+      propRows.push({
         label: k,
         value: v,
         onChange: (val) => {
@@ -1063,13 +1134,20 @@ export class App {
         },
       });
     }
-    if (el.statistics && Object.keys(el.statistics).length) {
-      const parts = Object.entries(el.statistics)
-        .map(([k, v]) => `${k} ${Number(v).toFixed(3)}`)
-        .join("  ");
-      rows.push({ label: "读数", value: parts, type: "stat" });
+    if (!supported) propRows.push({ label: "提示", value: "引擎暂不支持，仅摆放", type: "stat" });
+    if (propRows.length) {
+      rows.push({ type: "section", label: "电学性质" });
+      rows.push(...propRows);
     }
-    if (!supported) rows.push({ label: "提示", value: "引擎暂不支持，仅摆放", type: "stat" });
+
+    // 空间位置（只读）
+    const deg = ((el.rotY || 0) * 180) / Math.PI;
+    rows.push({ type: "section", label: "空间位置" });
+    rows.push({ type: "stat", label: "位置 X", value: el.position.x.toFixed(2) });
+    rows.push({ type: "stat", label: "位置 Y", value: (el.position.y - TABLE_Y).toFixed(2) });
+    rows.push({ type: "stat", label: "位置 Z", value: el.position.z.toFixed(2) });
+    rows.push({ type: "stat", label: "角度 Y", value: `${deg.toFixed(1)}°` });
+
     this.ui.showInspector(
       el.label,
       rows,
@@ -1097,7 +1175,7 @@ export class App {
     el.rotY = (el.rotY || 0) + delta;
     const g = this.elementObjects.get(id);
     if (g) g.rotation.y = el.rotY;
-    if (this.rails.selection === id) this._selectBox.setFromObject(g);
+    if (this.rails.selection === id) this._fitSelectBox(g);
     this.syncWires();
     this.scheduleSimulate();
   }
@@ -1653,7 +1731,7 @@ export class App {
       this.updateArrows(now);
       if (this.rails.selection) {
         const g = this.elementObjects.get(this.rails.selection);
-        if (g) this._selectBox.setFromObject(g);
+        if (g) this._fitSelectBox(g);
       }
       this.world.renderer.render(this.world.scene, this.world.camera);
       this.updateMeters(dt);

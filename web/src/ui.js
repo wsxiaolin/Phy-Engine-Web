@@ -143,12 +143,44 @@ export class UI {
   showInspector(title, rows, onRotate, onDelete, onRepair) {
     this.inspTitle.textContent = title;
     this.inspRows.innerHTML = "";
+    const chartIcon = () => {
+      const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      s.setAttribute("viewBox", "0 0 24 24");
+      s.setAttribute("width", "18");
+      s.setAttribute("height", "18");
+      s.innerHTML = '<path d="M4 18h16M6 16l4-5 3 3 5-7" fill="none" stroke="#2f7de1" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>';
+      return s;
+    };
     for (const row of rows) {
+      if (row.type === "section") {
+        const h = document.createElement("div");
+        h.className = "insp-section";
+        h.textContent = row.label;
+        this.inspRows.appendChild(h);
+        continue;
+      }
+      if (row.type === "note") {
+        const n = document.createElement("div");
+        n.className = "row";
+        const lb = document.createElement("span");
+        lb.className = "row-label";
+        lb.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M13 4L6 14h5l-1 6 7-10h-5z" fill="none" stroke="#e0574a" stroke-width="1.6" stroke-linejoin="round"/></svg>';
+        lb.append(document.createTextNode(" " + row.label));
+        const v = document.createElement("span");
+        v.className = "stat";
+        v.style.color = "var(--danger)";
+        v.textContent = row.value || "";
+        n.append(lb, v);
+        this.inspRows.appendChild(n);
+        continue;
+      }
       const r = document.createElement("div");
       r.className = "row";
       const label = document.createElement("span");
-      label.textContent = row.label;
-      if (row.type === "stat") {
+      label.className = "row-label";
+      if (row.type === "stat" || row.type === "note-stat") label.append(chartIcon());
+      label.append(document.createTextNode(" " + row.label));
+      if (row.type === "stat" || row.type === "note-stat") {
         const v = document.createElement("span");
         v.className = "stat";
         v.textContent = row.value;
@@ -172,10 +204,11 @@ export class UI {
       }
       this.inspRows.appendChild(r);
     }
+    const trash = document.getElementById("btn-insp-del");
+    if (trash) trash.onclick = onDelete || null;
     const actions = this.inspector.querySelector(".insp-actions");
     actions.innerHTML = "";
     if (onRepair) {
-      // Unity CircuitComponent 元数据操作区首位：Button-Repair（仅 IsBroken 时出现）
       const b = document.createElement("button");
       b.className = "btn";
       b.textContent = "维修";
