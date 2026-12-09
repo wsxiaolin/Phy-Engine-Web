@@ -280,13 +280,69 @@ export class App {
     const j = this._joy;
     if (!j) return;
     const { camera, controls } = this.world;
+    // 陀螺仪只调俯仰角（polar angle），左右无效：围绕 pivot 改变相机高度角。
     const offset = camera.position.clone().sub(controls.target);
     const sph = new THREE.Spherical().setFromVector3(offset);
-    sph.theta -= j.x * 0.045;
-    sph.phi = Math.max(0.2, Math.min(Math.PI * 0.46, sph.phi - j.y * 0.035));
+    sph.phi = Math.max(Math.PI * 0.14, Math.min(Math.PI * 0.46, sph.phi + j.y * 0.03));
     offset.setFromSpherical(sph);
     camera.position.copy(controls.target).add(offset);
+    this.clampCamera();
     camera.lookAt(controls.target);
+  }
+
+  // 桌面平移：拖动把相机的 pivot（视点）在桌面 XZ 平面上移动，相机随之平移，
+  // 始终保持当前俯仰/距离。限制在桌面范围附近，避免“一动就飞出房间”。
+  panCamera(dxPx, dyPx) {
+    const { camera, controls } = this.world;
+    const target = controls.target;
+    // 屏幕位移 → 世界位移：按当前距离与 fov 估算每像素对应的世界长度
+    const dist = camera.position.distanceTo(target);
+    const fovY = (camera.fov * Math.PI) / 180;
+    const worldPerPxY = (2 * Math.tan(fovY / 2) * dist) / this.canvas.clientHeight;
+    // 相机朝向在地面的投影方向
+    const forward = new THREE.Vector3().subVectors(target, camera.position);
+    forward.y = 0;
+    if (forward.lengthSq() < 1e-6) forward.set(0, 0, 1);
+    forward.normalize();
+    const right = new THREE.Vector3(forward.z, 0, -forward.x); // 右向
+    const move = new THREE.Vector3()
+      .addScaledVector(right, -dxPx * worldPerPxY)
+      .addScaledVector(forward, dyPx * worldPerPxY);
+    // 夹在桌面附近，防止越界飞出房间
+    const next = target.clone().add(move);
+    next.x = clamp(next.x, -TABLE_HALF_X - 0.2, TABLE_HALF_X + 0.2);
+    next.z = clamp(next.z, -TABLE_HALF_Z - 0.2, TABLE_HALF_Z + 0.2);
+    next.y = TABLE_Y;
+    const delta = next.clone().sub(target);
+    target.copy(next);
+    camera.position.add(delta);
+    this.clampCamera();
+    camera.lookAt(target);
+  }
+
+  // 缩放：沿「相机→视点」方向推拉，改变距离（Unity：缩放调远近）。
+  dollyCamera(factor) {
+    const { camera, controls } = this.world;
+    const target = controls.target;
+    const offset = camera.position.clone().sub(target);
+    let dist = offset.length() * factor;
+    dist = clamp(dist, 0.55, 2.6);
+    offset.setLength(dist);
+    camera.position.copy(target).add(offset);
+    this.clampCamera();
+    camera.lookAt(target);
+  }
+
+  // 相机限位：保证相机始终留在房间内（不穿墙、不越天花板），避免“一动就飞到房间外”。
+  clampCamera() {
+    const { camera, controls } = this.world;
+    const p = camera.position;
+    // 房间内边界（floor/Room 包围盒约 x∈[-2.9,2.9], z∈[-2.7,2.9], 层高~3.3）
+    p.x = clamp(p.x, -2.5, 2.5);
+    p.z = clamp(p.z, -2.5, 2.6);
+    p.y = clamp(p.y, 0.95, 2.55);
+    // 相机不能落到视点以下（否则翻转）
+    if (p.y < controls.target.y + 0.05) p.y = controls.target.y + 0.05;
   }
 
   // 元件抽屉拖拽上桌：按住卡片拖入画布即出现放置幽灵，松手落桌。
@@ -406,24 +462,31 @@ export class App {
     this._activePtrs = new Set(); // 触摸活动指针（双指缩放手势判定）
     el.addEventListener("pointerdown", (e) => {
       if (e.pointerType === "mouse") {
-        // 命中交互（拖元件/接线柱/接线）时暂禁相机旋转：否则鼠标拖动会
-        // 同时带动 OrbitControls，拖动连线时相机漂移、松手永远落不到 pin
-        if (this.onPointerDown(e)) this.world.controls.enabled = false;
+        // 命中交互（拖元件/接线柱/接线）时暂禁相机平移：否则鼠标拖动会
+        // 同时平移相机，拖动连线时视角漂移、松手永远落不到 pin。
+        if (this.onPointerDown(e)) {
+          this._cameraDrag = null;
+        } else {
+          // 空白处按下：进入桌面平移模式（Unity：拖动=平移位置）
+          this._cameraDrag = { x: e.clientX, y: e.clientY };
+        }
         return;
       }
       this._activePtrs.add(e.pointerId);
-      // 双指 = 捏合缩放（OrbitControls dolly）：撤销单指拖拽，控制权交还相机
+      // 双指 = 捏合缩放（OrbitControls dolly）
       if (this._activePtrs.size >= 2) {
         this.rails.dragging = null;
+        this._cameraDrag = null;
         this.world.controls.enabled = true;
         return;
       }
       const handled = this.onPointerDown(e);
-      // 单指命中交互（拖元件/选 pin/接线）时暂禁相机旋转，避免拖拽带动视角
-      if (handled) this.world.controls.enabled = false;
+      if (handled) this._cameraDrag = null;
+      else this._cameraDrag = { x: e.clientX, y: e.clientY };
     });
     const release = (e) => {
       this._activePtrs.delete(e.pointerId);
+      this._cameraDrag = null;
       if (this._activePtrs.size === 0) this.world.controls.enabled = true;
       this.rails.dragging = null;
       // 拖动连线收尾（Unity: 按住 pin 拖线松手落 pin）：松手点命中 pin 且
@@ -447,16 +510,38 @@ export class App {
       "wheel",
       (e) => {
         if (!this.canvas.contains(e.target)) return;
+        e.preventDefault();
         if (this.hover || this.rails.selection) {
-          e.preventDefault();
+          // 悬停/选中元件：滚轮旋转元件 30°（Unity 语义）
           e.stopImmediatePropagation();
           const id = this.hover?.userData.elementId || this.rails.selection;
           const step = Math.sign(e.deltaY) * (Math.PI / 6); // 30°
           this.rotateBy(id, step);
+        } else {
+          // 空白处：滚轮缩放远近（Unity：缩放调远近）
+          this.dollyCamera(e.deltaY > 0 ? 1.08 : 0.92);
         }
       },
       { passive: false, capture: true },
     );
+
+    // 双指捏合缩放：记录两指间距，按比例推拉相机。
+    this._pinchDist = null;
+    el.addEventListener(
+      "touchmove",
+      (e) => {
+        if (e.touches.length !== 2) return;
+        const [a, b] = e.touches;
+        const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+        if (this._pinchDist) {
+          const factor = this._pinchDist / d; // 两指张开(d 增大) → factor<1 → 拉近
+          this.dollyCamera(factor);
+        }
+        this._pinchDist = d;
+      },
+      { passive: true },
+    );
+    el.addEventListener("touchend", () => { this._pinchDist = null; }, { passive: true });
   }
 
   // ---- pointer helpers -------------------------------------------------
@@ -616,6 +701,16 @@ export class App {
 
   onPointerMove(e) {
     this.setPointer(e);
+    // 空白处拖动 = 平移桌面视点（Unity：拖动改平移位置）
+    if (this._cameraDrag) {
+      const dx = e.clientX - this._cameraDrag.x;
+      const dy = e.clientY - this._cameraDrag.y;
+      if (dx || dy) {
+        this._cameraDrag = { x: e.clientX, y: e.clientY };
+        this.panCamera(dx, dy);
+      }
+      return;
+    }
     if (this.rails.dragging) {
       const d = this.rails.dragging;
       const el = this.experiment.getElement(d.id);

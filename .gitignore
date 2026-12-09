@@ -39,3 +39,6 @@ web/_checkbox.mjs
 web/_checkbox2.mjs
 web/verify_drawer.png
 web/verify_inspector.png
+web/verify_cam.mjs
+web/verify_cam2.mjs
+web/verify_cam_final.png

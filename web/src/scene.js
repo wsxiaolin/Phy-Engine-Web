@@ -25,21 +25,24 @@ export function initScene(canvas) {
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
   scene.environmentIntensity = 0.38;
 
-  // Default circuit camera: look toward the WINDOW wall (+Z) at near eye level,
-  // table filling the foreground — matches the Unity client's first-person view.
-  const DEFAULT_CAM = new THREE.Vector3(0, 1.42, -1.75);
-  const DEFAULT_TARGET = new THREE.Vector3(0, 0.82, 1.6);
-  const camera = new THREE.PerspectiveCamera(34, window.innerWidth / window.innerHeight, 0.02, 100);
+  // 相机：轨道式，绕桌面中心的视点（pivot）旋转/缩放。默认俯视桌子，
+  // 高度更高、距离更近，便于操作桌面元件。
+  // 约定：拖动=平移 pivot，滚轮/双指=远近，左下陀螺仪=俯仰角。
+  const DEFAULT_CAM = new THREE.Vector3(0, 1.55, -1.05);
+  const DEFAULT_TARGET = new THREE.Vector3(0, 0.78, 0.1);
+  const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.02, 100);
   camera.position.copy(DEFAULT_CAM);
 
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.target.copy(DEFAULT_TARGET);
-  controls.enableDamping = true;
-  controls.dampingFactor = 0.08;
-  controls.maxPolarAngle = Math.PI * 0.52;
-  controls.minDistance = 0.25;
-  controls.maxDistance = 4.2;
+  controls.enableDamping = false;
+  // 全部内置输入关闭：相机由自定义手势驱动（拖动平移、滚轮/双指缩放、
+  // 陀螺仪调俯仰），避免 OrbitControls 抢占拖拽导致“一动就飞出房间”。
+  controls.enableRotate = false;
   controls.enablePan = false;
+  controls.enableZoom = false;
+  controls.minDistance = 0.55;
+  controls.maxDistance = 3.2;
   controls.update();
 
   // 灯光：偏氛围化的室内光。窗口侧（+Z）暖白平行光在桌面形成一片暖光池，
