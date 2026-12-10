@@ -18,6 +18,35 @@ const TABLE_HALF_Z = 0.7;
 const snap = (v) => (SNAP > 0 ? Math.round(v / SNAP) * SNAP : v);
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
+// 属性单位与数值选择范围（对应客户端属性面板与蓝色数值弹窗）
+const PROP_UNIT = {
+  电压: "V", 输出电压: "V", 输入电压: "V", 电流: "A", 电流1: "A", 电流2: "A",
+  电阻: "Ω", 内阻: "Ω", 电容: "F", 电感: "H", 电感1: "H", 电感2: "H",
+  功率: "W", 最大功率: "W", 频率: "Hz", 耦合系数: "", 占空比: "", 开关: "", 状态: "",
+};
+const PROP_RANGE = {
+  电压: { min: 0.5, max: 10, step: 0.1 },
+  输出电压: { min: 0.5, max: 10, step: 0.1 },
+  输入电压: { min: 0.5, max: 20, step: 0.1 },
+  电流: { min: 0, max: 5, step: 0.01 },
+  电阻: { min: 0, max: 1000, step: 1 },
+  内阻: { min: 0, max: 10, step: 0.1 },
+  电容: { min: 0, max: 1, step: 0.001 },
+  电感: { min: 0, max: 1, step: 0.001 },
+};
+function propRange(key, cur) {
+  if (PROP_RANGE[key]) return PROP_RANGE[key];
+  const v = Number(cur) || 0;
+  return { min: 0, max: Math.max(v * 4, 10), step: v < 1 ? 0.01 : 0.1 };
+}
+function fmtVal(v, unit) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return String(v);
+  const a = Math.abs(n);
+  const s = a >= 100 ? n.toFixed(0) : a >= 10 ? n.toFixed(1) : a.toFixed(2);
+  return unit ? `${s} ${unit}` : s;
+}
+
 export class App {
   constructor(canvas) {
     this.canvas = canvas;
@@ -280,9 +309,10 @@ export class App {
     const j = this._joy;
     if (!j) return;
     const { camera, controls } = this.world;
-    // 陀螺仪只调俯仰角（polar angle），左右无效：围绕 pivot 改变相机高度角。
+    // 陀螺仪：上下调俯仰角，左右调水平视角（yaw），围绕视点旋转。
     const offset = camera.position.clone().sub(controls.target);
     const sph = new THREE.Spherical().setFromVector3(offset);
+    sph.theta -= j.x * 0.04; // 左右转视角
     sph.phi = Math.max(Math.PI * 0.14, Math.min(Math.PI * 0.46, sph.phi + j.y * 0.03));
     offset.setFromSpherical(sph);
     camera.position.copy(controls.target).add(offset);
@@ -1181,8 +1211,7 @@ export class App {
     return false;
   }
 
-  showInspector(el) {
-    const rows = [];
+  showInspector(el) {    const rows = [];
     const supported = isSupported(el.modelId);
     const st = el.statistics || {};
     const powered = "电压" in st || "电流" in st || "状态" in st;
@@ -1203,7 +1232,7 @@ export class App {
     if ("功率" in st) rows.push({ type: "stat", label: "输出功率", value: fmt(st["功率"], "W") });
     if ("状态" in st) rows.push({ type: "stat", label: "输出状态", value: st["状态"] ? "H" : "L" });
 
-    // 电学性质：可编辑参数
+    // 电学性质：可点击编辑的参数（点击弹出数值选择对话框，对照客户端）
     const propRows = [];
     for (const [k, v] of Object.entries(el.properties)) {
       if (el.modelId === "Multimeter" && k === "状态") {
@@ -1219,14 +1248,13 @@ export class App {
         });
         continue;
       }
+      const unit = PROP_UNIT[k] || "";
       propRows.push({
         label: k,
-        value: v,
-        onChange: (val) => {
-          el.properties[k] = Number.isNaN(Number(val)) ? val : Number(val);
-          if (k === "开关") { this.syncPole(el); this.syncLED(el); }
-          this.scheduleSimulate();
-        },
+        value: fmtVal(v, unit),
+        type: "value",
+        editable: true,
+        onClick: () => this.openValueDialog(el, k),
       });
     }
     if (!supported) propRows.push({ label: "提示", value: "引擎暂不支持，仅摆放", type: "stat" });
@@ -1241,7 +1269,8 @@ export class App {
     rows.push({ type: "stat", label: "位置 X", value: el.position.x.toFixed(2) });
     rows.push({ type: "stat", label: "位置 Y", value: (el.position.y - TABLE_Y).toFixed(2) });
     rows.push({ type: "stat", label: "位置 Z", value: el.position.z.toFixed(2) });
-    rows.push({ type: "stat", label: "角度 Y", value: `${deg.toFixed(1)}°` });
+    rows.push({ type: "stat", label: "角度 X", value: "0.0 °" });
+    rows.push({ type: "stat", label: "角度 Y", value: `${deg.toFixed(1)} °` });
 
     this.ui.showInspector(
       el.label,
@@ -1250,6 +1279,39 @@ export class App {
       () => this.deleteElement(el.id),
       el.broken ? () => this.repair(el.id) : null, // Unity Button-Repair：仅烧毁时出现
     );
+  }
+
+  // 数值选择对话框（对照客户端蓝色弹窗）：数值选择滑杆 / 键盘输入两种模式。
+  openValueDialog(el, key) {
+    const unit = PROP_UNIT[key] || "";
+    const cur = Number(el.properties[key]) || 0;
+    const range = propRange(key, cur);
+    const min = range.min;
+    const max = Math.max(range.max, cur);
+    const step = range.step;
+    const apply = (val) => {
+      const num = Number(val);
+      if (!Number.isFinite(num)) return;
+      el.properties[key] = num;
+      if (key === "开关") { this.syncPole(el); this.syncLED(el); }
+      this.scheduleSimulate();
+      this.showInspector(el);
+    };
+    this._vdialog = { el, key, unit, min, max, step, apply };
+    this.ui.openValueDialog({
+      title: key,
+      unit,
+      value: cur,
+      min,
+      max,
+      step,
+      onChange: apply,
+    });
+  }
+
+  closeValueDialog() {
+    this._vdialog = null;
+    this.ui.closeValueDialog();
   }
 
   // Unity RepairComponent 一比一：ResetHistory（IsBroken=false + Statistics 重置）

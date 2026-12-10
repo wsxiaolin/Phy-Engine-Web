@@ -18,6 +18,7 @@
         </div>
       </div>
 
+      <div id="ui-scale">
       <!-- top drag handle -->
       <div id="top-handle"></div>
 
@@ -142,6 +143,36 @@
       <div id="hud" class="muted"><span id="fps">-- fps</span><span id="perf"></span></div>
       <div id="toast" class="toast hidden"></div>
       <div id="labels"></div>
+      </div>
+
+      <!-- 数值选择对话框（模态，不随 UI 缩放，保证可读） -->
+      <div id="value-dialog" class="vdialog hidden">
+        <div class="vdlg-card">
+          <div class="vdlg-head">
+            <span class="vdlg-title" id="vdlg-title">数值</span>
+            <button class="vdlg-close" id="vdlg-close" aria-label="关闭">×</button>
+          </div>
+          <div class="vdlg-tabs">
+            <button class="vdlg-tab active" data-mode="slider">数值选择</button>
+            <button class="vdlg-tab" data-mode="keyboard">键盘输入</button>
+          </div>
+          <div class="vdlg-body">
+            <div class="vdlg-slider-wrap" id="vdlg-slider-wrap">
+              <input type="range" id="vdlg-range" />
+              <div class="vdlg-ticks">
+                <span id="vdlg-min">0</span>
+                <span id="vdlg-cur" class="cur">0</span>
+                <span id="vdlg-max">0</span>
+              </div>
+            </div>
+            <div class="vdlg-kb-wrap hidden" id="vdlg-kb-wrap">
+              <input type="text" id="vdlg-input" inputmode="decimal" />
+              <span class="vdlg-unit" id="vdlg-unit"></span>
+            </div>
+            <div class="vdlg-note">可能需要继续或重启实验以应用你的设置。</div>
+          </div>
+        </div>
+      </div>
     </div>
     <script type="module" src="/src/main.js"></script>
   </body>

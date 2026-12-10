@@ -42,3 +42,7 @@ web/verify_inspector.png
 web/verify_cam.mjs
 web/verify_cam2.mjs
 web/verify_cam_final.png
+web/verify_ipad.mjs
+web/_yaw.mjs
+web/ipad_main.png
+web/ipad_dialog.png

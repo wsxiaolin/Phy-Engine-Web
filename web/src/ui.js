@@ -18,8 +18,100 @@ export class UI {
     this._toastTimer = null;
     this.labels = new Map();
     this._paletteOpen = true;
+    // 数值选择对话框
+    this.vdialog = document.getElementById("value-dialog");
+    this.vdlgTitle = document.getElementById("vdlg-title");
+    this.vdlgRange = document.getElementById("vdlg-range");
+    this.vdlgInput = document.getElementById("vdlg-input");
+    this.vdlgUnit = document.getElementById("vdlg-unit");
+    this.vdlgMin = document.getElementById("vdlg-min");
+    this.vdlgCur = document.getElementById("vdlg-cur");
+    this.vdlgMax = document.getElementById("vdlg-max");
+    this.vdlgSliderWrap = document.getElementById("vdlg-slider-wrap");
+    this.vdlgKbWrap = document.getElementById("vdlg-kb-wrap");
+    this._vdialogCfg = null;
     document.body.classList.add("palette-open"); // 初始展开，与 setPaletteOpen 同步
     this.bindDrawerGesture(); // 移动端：元件抽屉上下滑动开合（Unity 平板同款）
+    this.bindValueDialog();
+    this.bindKeyboardAware();
+  }
+
+  bindValueDialog() {
+    const dlg = this.vdialog;
+    if (!dlg) return;
+    document.getElementById("vdlg-close")?.addEventListener("click", () => this.closeValueDialog());
+    dlg.addEventListener("pointerdown", (e) => { if (e.target === dlg) this.closeValueDialog(); });
+    dlg.querySelectorAll(".vdlg-tab").forEach((t) => {
+      t.addEventListener("click", () => this.setValueDialogMode(t.dataset.mode));
+    });
+    this.vdlgRange?.addEventListener("input", () => {
+      const v = Number(this.vdlgRange.value);
+      if (this.vdlgCur) this.vdlgCur.textContent = this._fmtTick(v);
+      this._vdialogCfg?.onChange?.(v);
+    });
+    this.vdlgInput?.addEventListener("input", () => {
+      const v = Number(this.vdlgInput.value);
+      if (Number.isFinite(v)) this._vdialogCfg?.onChange?.(v);
+    });
+  }
+
+  // 键盘弹出时把对话框上移，避免被软键盘遮挡（visualViewport 高度变化）。
+  bindKeyboardAware() {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const adjust = () => {
+      if (!this.vdialog || this.vdialog.classList.contains("hidden")) return;
+      const kb = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+      this.vdialog.style.paddingBottom = `${kb + 16}px`;
+      this.vdialog.style.alignItems = kb > 40 ? "flex-end" : "center";
+    };
+    vv.addEventListener("resize", adjust);
+    vv.addEventListener("scroll", adjust);
+    this.vdlgInput?.addEventListener("focus", () => setTimeout(adjust, 50));
+    this.vdlgInput?.addEventListener("blur", () => setTimeout(adjust, 50));
+  }
+
+  _fmtTick(v) {
+    const u = this._vdialogCfg?.unit || "";
+    const n = Number(v);
+    const a = Math.abs(n);
+    const s = a >= 100 ? n.toFixed(0) : a >= 10 ? n.toFixed(1) : n.toFixed(2);
+    return u ? `${s} ${u}` : s;
+  }
+
+  setValueDialogMode(mode) {
+    this.vdialog?.querySelectorAll(".vdlg-tab").forEach((t) => t.classList.toggle("active", t.dataset.mode === mode));
+    const kb = mode === "keyboard";
+    this.vdlgSliderWrap?.classList.toggle("hidden", kb);
+    this.vdlgKbWrap?.classList.toggle("hidden", !kb);
+    if (kb) {
+      if (this.vdlgInput && this._vdialogCfg) this.vdlgInput.value = this._vdialogCfg.value;
+      this.vdlgInput?.focus();
+    }
+  }
+
+  openValueDialog(cfg) {
+    this._vdialogCfg = cfg;
+    if (this.vdlgTitle) this.vdlgTitle.textContent = cfg.title;
+    if (this.vdlgUnit) this.vdlgUnit.textContent = cfg.unit || "";
+    const r = this.vdlgRange;
+    if (r) {
+      r.min = String(cfg.min);
+      r.max = String(cfg.max);
+      r.step = String(cfg.step);
+      r.value = String(cfg.value);
+    }
+    if (this.vdlgMin) this.vdlgMin.textContent = this._fmtTick(cfg.min);
+    if (this.vdlgMax) this.vdlgMax.textContent = this._fmtTick(cfg.max);
+    if (this.vdlgCur) this.vdlgCur.textContent = this._fmtTick(cfg.value);
+    if (this.vdlgInput) this.vdlgInput.value = String(cfg.value);
+    this.setValueDialogMode("slider");
+    this.vdialog?.classList.remove("hidden");
+  }
+
+  closeValueDialog() {
+    this.vdialog?.classList.add("hidden");
+    if (this.vdlgInput) this.vdlgInput.blur();
   }
 
   // 抽屉滑动手势：在 tab 栏（把手区）上下滑动 >30px 切换开合；
@@ -185,6 +277,14 @@ export class UI {
         v.className = "stat";
         v.textContent = row.value;
         r.append(label, v);
+      } else if (row.type === "value") {
+        // 可点击编辑：显示当前值+单位，点击弹出数值选择对话框
+        r.classList.add("editable");
+        const v = document.createElement("span");
+        v.className = "stat";
+        v.textContent = row.value;
+        r.append(label, v);
+        r.addEventListener("click", () => row.onClick?.());
       } else if (row.type === "select") {
         const sel = document.createElement("select");
         for (const [val, text] of row.options) {

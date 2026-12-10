@@ -637,3 +637,150 @@ html, body {
   .tool { width: 58px; height: 58px; border-radius: 17px; }
   .tool.big { width: 64px; height: 64px; }
 }
+
+/* ===== UI 缩放适配（iPad/平板整体缩小，桌面不变） ===== */
+/* 用一个缩放容器把全部 HUD/按钮/列表等比缩放，避免逐个改尺寸；
+   宽度/高度按 1/k 放大再 scale(k)，缩放后仍铺满视口。 */
+#ui-scale {
+  position: absolute;
+  inset: 0;
+  transform: scale(var(--k, 1));
+  transform-origin: top left;
+  width: calc(100% / var(--k, 1));
+  height: calc(100% / var(--k, 1));
+  pointer-events: none;
+}
+#ui-scale > * { pointer-events: auto; }
+/* canvas 命中层不受影响；labels 等纯展示层保持穿透 */
+#ui-scale #labels { pointer-events: none; }
+#ui-scale #hud { pointer-events: none; }
+#ui-scale #top-handle { pointer-events: none; }
+
+/* 平板/触屏大屏：整体缩到一半，更接近客户端比例 */
+@media (pointer: coarse) and (min-width: 700px) {
+  :root { --k: 0.52; }
+}
+@media (pointer: coarse) and (min-width: 700px) and (orientation: landscape) {
+  :root { --k: 0.5; }
+}
+
+/* 元件列表滚动条不显示 */
+#palette .cards { scrollbar-width: none; -ms-overflow-style: none; }
+#palette .cards::-webkit-scrollbar { display: none; width: 0; height: 0; }
+
+/* ===== 数值选择对话框（蓝色弹窗，对照客户端） ===== */
+.vdialog {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(20, 30, 45, 0.18);
+  padding: 16px;
+}
+.vdlg-card {
+  width: min(560px, 92%);
+  background: #fff;
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: 0 20px 50px rgba(20, 40, 80, 0.35);
+}
+.vdlg-head {
+  background: #23a3ff;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18px 22px;
+}
+.vdlg-title { font-size: 22px; font-weight: 700; }
+.vdlg-close {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: #fff;
+  font-size: 30px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 6px;
+}
+.vdlg-tabs {
+  display: flex;
+  gap: 12px;
+  padding: 16px 22px 6px;
+  background: #23a3ff;
+}
+.vdlg-tab {
+  flex: 1;
+  appearance: none;
+  border: 0;
+  background: rgba(255, 255, 255, 0.28);
+  color: #fff;
+  font: inherit;
+  font-size: 17px;
+  font-weight: 600;
+  padding: 12px 0;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.vdlg-tab.active { background: rgba(255, 255, 255, 0.55); color: #0a6fc0; }
+.vdlg-body { padding: 22px 26px 24px; }
+.vdlg-slider-wrap { padding: 6px 0 4px; }
+#vdlg-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  border-radius: 3px;
+  background: #d7dde3;
+  outline: none;
+}
+#vdlg-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 30px; height: 30px; border-radius: 50%;
+  background: #23a3ff; border: 0;
+  box-shadow: 0 2px 8px rgba(35, 163, 255, 0.5);
+  cursor: pointer;
+}
+#vdlg-range::-moz-range-thumb {
+  width: 28px; height: 28px; border-radius: 50%;
+  background: #23a3ff; border: 0; cursor: pointer;
+}
+.vdlg-ticks {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 14px;
+  font-size: 18px;
+  color: #b3bcc6;
+  font-variant-numeric: tabular-nums;
+}
+.vdlg-ticks .cur { color: #23a3ff; font-weight: 700; }
+.vdlg-kb-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+}
+#vdlg-input {
+  flex: 1;
+  font: inherit;
+  font-size: 22px;
+  padding: 10px 14px;
+  border: 1px solid #d7dde3;
+  border-radius: 10px;
+  text-align: right;
+}
+.vdlg-unit { font-size: 20px; color: #6b7484; }
+.vdlg-note {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid #e6ebf0;
+  font-size: 16px;
+  color: #6b7484;
+}
+
+/* 可点击编辑的属性行 */
+.row.editable { cursor: pointer; }
+.row.editable:hover { background: #f4f8fe; }
+.row.editable .stat { color: #23a3ff; font-weight: 600; }
