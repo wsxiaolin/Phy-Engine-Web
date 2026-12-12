@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { initScene, loadRoom, TABLE_Y, tablePlane } from "./scene.js";
-import { createComponent, pinWorld, setPinsVisible, highlightPin } from "./components.js";
+import { createComponent, pinWorld, setPinsVisible, highlightPin, thumbnail } from "./components.js";
 import { WireSystem } from "./wires.js";
 import { UI } from "./ui.js";
 import { Experiment, defaultProps } from "./state.js";
@@ -43,7 +43,7 @@ function fmtVal(v, unit) {
   const n = Number(v);
   if (!Number.isFinite(n)) return String(v);
   const a = Math.abs(n);
-  const s = a >= 100 ? n.toFixed(0) : a >= 10 ? n.toFixed(1) : a.toFixed(2);
+  const s = String(Number(n.toFixed(a >= 100 ? 0 : a >= 10 ? 1 : 2)));
   return unit ? `${s} ${unit}` : s;
 }
 
@@ -52,6 +52,12 @@ export class App {
     this.canvas = canvas;
     this.world = initScene(canvas);
     this.ui = new UI();
+    this.ui.onExpandSummary = (id) => this.openComponentDetails(id);
+    this.ui.onInspectorClose = () => {
+      this.ui.hideInspector();
+      const el = this.experiment.getElement(this.rails.selection);
+      if (el) this.showComponentSummary(el);
+    };
     this.experiment = new Experiment();
     this.engine = new Engine();
     this.rails = { mode: "idle", selection: null, placing: null, dragging: null, pendingWire: null };
@@ -123,8 +129,11 @@ export class App {
 
     const add = document.getElementById("btn-add");
     add.onclick = () => {
+      setDrawer(false);
+      this.ui.hideInspector();
+      document.getElementById("speed-bar").classList.add("hidden");
       this.ui.togglePalette();
-      add.classList.toggle("active", !this.ui._paletteOpen);
+      add.classList.toggle("active", this.ui._paletteOpen);
     };
 
     const pause = document.getElementById("btn-pause");
@@ -143,52 +152,63 @@ export class App {
       this.ui.toast(this.running ? "已继续" : "已暂停");
     };
 
-    this.speeds = ["1s/s", "2s/s", "0.5s/s", "0.2s/s"];
-    this.speedIdx = 0;
+    this.speedRate = 1;
+    this._clockCostMs = 0.1;
     const speedLabel = document.getElementById("speed-label");
     const speedSlider = document.getElementById("speed-slider");
-    const syncSpeed = () => {
-      if (speedLabel) speedLabel.textContent = this.speeds[this.speedIdx];
-      if (speedSlider) speedSlider.value = String(this.speedIdx);
+    this.syncSpeed = () => {
+      if (speedLabel) speedLabel.textContent = `${this.speedRate}轮/s`;
+      if (speedSlider) {
+        speedSlider.value = String(this.speedRate);
+        const max = Number(speedSlider.max);
+        speedSlider.style.setProperty("--progress", `${(this.speedRate - 1) / Math.max(1, max - 1) * 100}%`);
+      }
     };
     document.getElementById("btn-speed").onclick = () => {
-      this.speedIdx = (this.speedIdx + 1) % this.speeds.length;
-      syncSpeed();
+      this.ui.setPaletteOpen(false);
+      document.getElementById("speed-bar").classList.toggle("hidden");
     };
     speedSlider?.addEventListener("input", () => {
-      this.speedIdx = Number(speedSlider.value) || 0;
-      syncSpeed();
+      this.speedRate = Number(speedSlider.value) || 1;
+      this.syncSpeed();
     });
-    syncSpeed();
+    this.syncSpeed();
 
     const more = document.getElementById("btn-more");
     const menu = document.getElementById("more-menu");
     const setDrawer = (open) => {
       menu.classList.toggle("hidden", !open);
-      // 抽屉打开时收起元件抽屉、显示底部时间轴（与客户端一致）
-      this.ui.setPaletteOpen(!open);
-      document.getElementById("speed-bar")?.classList.toggle("hidden", !open);
+      more.classList.toggle("active", open);
+      more.setAttribute("aria-expanded", String(open));
+      if (open) {
+        this.ui.hideInspector();
+        this.ui.componentSummary.classList.add("hidden");
+        this.ui.componentActions.classList.add("hidden");
+        this.ui.setPaletteOpen(false);
+      }
       if (!open) document.getElementById("io-menu")?.classList.add("hidden");
+      this.ui.syncSidePanel();
     };
+    document.getElementById("menu-close").onclick = () => setDrawer(false);
     more.onclick = (e) => {
       e.stopPropagation();
       setDrawer(menu.classList.contains("hidden"));
     };
     const ioMenu = document.getElementById("io-menu");
     document.addEventListener("pointerdown", (e) => {
-      if (menu.contains(e.target) || more.contains(e.target)) return;
+      if (menu.contains(e.target) || more.contains(e.target) || e.target.closest("#right-tools, #speed-bar")) return;
       if (ioMenu && !ioMenu.classList.contains("hidden") && ioMenu.contains(e.target)) return;
       if (!menu.classList.contains("hidden")) setDrawer(false);
       ioMenu?.classList.add("hidden");
     });
-    menu.querySelectorAll(".drawer-row").forEach((b) => {
+    menu.querySelectorAll("[data-act]").forEach((b) => {
       b.onclick = () => {
         const act = b.dataset.act;
         if (act === "io") {
           // 导入导出：就地弹出子选项，不关闭抽屉
           const r = b.getBoundingClientRect();
           if (ioMenu) {
-            ioMenu.style.top = `${r.top}px`;
+            ioMenu.style.top = `${Math.min(r.top, window.innerHeight - 120)}px`;
             ioMenu.style.bottom = "auto";
             ioMenu.classList.toggle("hidden");
           }
@@ -211,18 +231,31 @@ export class App {
       };
     });
     document.getElementById("works-close")?.addEventListener("click", () => this.closeWorksPanel());
+    document.getElementById("works-more")?.addEventListener("click", () => this.ui.toast("本地作品保存在此设备"));
     document.getElementById("community-close")?.addEventListener("click", () => this.closeCommunityPanel());
     document.getElementById("community-refresh")?.addEventListener("click", () => this.loadCommunityList());
     document.getElementById("community-sort")?.addEventListener("change", () => this.loadCommunityList());
 
     document.getElementById("btn-back").onclick = () => this.ui.toast("返回");
-    document.getElementById("btn-ar").onclick = () => this.ui.toast("AR 预览暂未开放");
     document.getElementById("btn-wire").onclick = () => this.ui.toggleWireBar();
 
     this.bindJoystick();
   }
 
-  // 长按左下角摇杆恢复默认视角（Unity CircuitCamera oblique45 预设）
+  applyJoystick() {
+    const joy = this._joy;
+    if (!joy) return;
+    const { camera, controls } = this.world;
+    const offset = camera.position.clone().sub(controls.target);
+    const sphere = new THREE.Spherical().setFromVector3(offset);
+    sphere.theta -= joy.x * 0.04;
+    sphere.phi = clamp(sphere.phi + joy.y * 0.03, Math.PI * 0.14, Math.PI * 0.46);
+    camera.position.copy(controls.target).add(offset.setFromSpherical(sphere));
+    this.clampCamera();
+    camera.lookAt(controls.target);
+  }
+
+  // 长按固定陀螺仪恢复默认视角。
   resetView() {
     const { camera, controls } = this.world;
     camera.position.copy(this.world.DEFAULT_CAM);
@@ -232,58 +265,47 @@ export class App {
 
   bindJoystick() {
     const stick = document.getElementById("joystick");
-    const knob = document.getElementById("joystick-knob");
-    const R = 28;
-    let active = false;
+    const R = 38;
     let pressTimer = null;
-    let pressPos = null;
-    const cancelLongPress = () => {
+    let press = null;
+    const end = () => {
       clearTimeout(pressTimer);
       pressTimer = null;
+      press = null;
+      this._joy = null;
     };
     const move = (e) => {
-      const r = stick.getBoundingClientRect();
-      let dx = e.clientX - (r.left + r.width / 2);
-      let dy = e.clientY - (r.top + r.height / 2);
-      const len = Math.hypot(dx, dy);
-      // 摇杆动了即视为操作视角，取消长按复位判定
-      if (pressPos && Math.hypot(e.clientX - pressPos.x, e.clientY - pressPos.y) > 12) cancelLongPress();
-      if (len > R) {
-        dx = (dx / len) * R;
-        dy = (dy / len) * R;
+      if (!press || press.id !== e.pointerId) return;
+      const moved = Math.hypot(e.clientX - press.x, e.clientY - press.y);
+      if (moved > 12) {
+        clearTimeout(pressTimer);
+        pressTimer = null;
+        const rect = stick.getBoundingClientRect();
+        this._joy = {
+          x: clamp((e.clientX - (rect.left + rect.width / 2)) / R, -1, 1),
+          y: clamp((e.clientY - (rect.top + rect.height / 2)) / R, -1, 1),
+        };
       }
-      knob.style.transform = `translate(${dx}px, ${dy}px)`;
-      this._joy = { x: dx / R, y: dy / R };
     };
     stick.addEventListener("pointerdown", (e) => {
-      active = true;
-      try { stick.setPointerCapture(e.pointerId); } catch { /* CDP/合成指针未激活时捕获不可用，长按逻辑不依赖它 */ }
-      move(e);
-      // 长按 600ms 且基本没动 → 恢复默认视角
-      pressPos = { x: e.clientX, y: e.clientY };
-      cancelLongPress();
+      if (e.button !== 0 || press) return;
+      press = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      stick.setPointerCapture(e.pointerId);
       pressTimer = setTimeout(() => {
         pressTimer = null;
         this.resetView();
         this.ui.toast("已恢复默认视角");
       }, 600);
     });
-    stick.addEventListener("pointermove", (e) => {
-      if (active) move(e);
-    });
-    const end = () => {
-      active = false;
-      this._joy = null;
-      knob.style.transform = "";
-      cancelLongPress();
-    };
+    stick.addEventListener("pointermove", move);
     stick.addEventListener("pointerup", end);
     stick.addEventListener("pointercancel", end);
+    stick.addEventListener("lostpointercapture", end);
 
     // Delete/Backspace：删选中导线或元件（Unity CircuitMode: KeyCode.Delete）
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
-        if (this.rails.pendingWire) {
+        if (this.rails.pendingWire || this.rails.wireDeleteSelection) {
           this.cancelWire();
           this.ui.toast("已取消接线");
         } else if (this.rails.placing) {
@@ -305,39 +327,26 @@ export class App {
     });
   }
 
-  applyJoystick() {
-    const j = this._joy;
-    if (!j) return;
-    const { camera, controls } = this.world;
-    // 陀螺仪：上下调俯仰角，左右调水平视角（yaw），围绕视点旋转。
-    const offset = camera.position.clone().sub(controls.target);
-    const sph = new THREE.Spherical().setFromVector3(offset);
-    sph.theta -= j.x * 0.04; // 左右转视角
-    sph.phi = Math.max(Math.PI * 0.14, Math.min(Math.PI * 0.46, sph.phi + j.y * 0.03));
-    offset.setFromSpherical(sph);
-    camera.position.copy(controls.target).add(offset);
-    this.clampCamera();
-    camera.lookAt(controls.target);
-  }
-
   // 桌面平移：拖动把相机的 pivot（视点）在桌面 XZ 平面上移动，相机随之平移，
   // 始终保持当前俯仰/距离。限制在桌面范围附近，避免“一动就飞出房间”。
   panCamera(dxPx, dyPx) {
     const { camera, controls } = this.world;
     const target = controls.target;
+    camera.updateMatrixWorld(true);
     // 屏幕位移 → 世界位移：按当前距离与 fov 估算每像素对应的世界长度
     const dist = camera.position.distanceTo(target);
     const fovY = (camera.fov * Math.PI) / 180;
     const worldPerPxY = (2 * Math.tan(fovY / 2) * dist) / this.canvas.clientHeight;
     // 相机朝向在地面的投影方向
-    const forward = new THREE.Vector3().subVectors(target, camera.position);
-    forward.y = 0;
-    if (forward.lengthSq() < 1e-6) forward.set(0, 0, 1);
-    forward.normalize();
-    const right = new THREE.Vector3(forward.z, 0, -forward.x); // 右向
+    const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+    right.y = 0;
+    right.normalize();
+    const screenUp = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1);
+    screenUp.y = 0;
+    screenUp.normalize();
     const move = new THREE.Vector3()
       .addScaledVector(right, -dxPx * worldPerPxY)
-      .addScaledVector(forward, dyPx * worldPerPxY);
+      .addScaledVector(screenUp, dyPx * worldPerPxY);
     // 夹在桌面附近，防止越界飞出房间
     const next = target.clone().add(move);
     next.x = clamp(next.x, -TABLE_HALF_X - 0.2, TABLE_HALF_X + 0.2);
@@ -532,7 +541,13 @@ export class App {
     };
     el.addEventListener("pointermove", (e) => this.onPointerMove(e));
     el.addEventListener("pointerup", release);
-    el.addEventListener("pointercancel", release);
+    el.addEventListener("pointercancel", (e) => {
+      this._activePtrs.delete(e.pointerId);
+      this._cameraDrag = null;
+      this.rails.dragging = null;
+      this.world.controls.enabled = true;
+      this.cancelWire();
+    });
     el.addEventListener("contextmenu", (e) => e.preventDefault());
     // Unity: scroll wheel rotates the hovered/selected component in 30° steps.
     // capture 阶段拦截，独占旋转语义（空白处滚轮仍走 OrbitControls 缩放）
@@ -611,9 +626,7 @@ export class App {
     let bestD = threshold;
     const v = new THREE.Vector3();
     for (const g of this.elementObjects.values()) {
-      const anchors = g.getObjectByName("pins");
-      if (!anchors) continue;
-      for (const m of anchors.children) {
+      for (const m of g.userData.pinMarkers || []) {
         v.copy(m.position);
         g.localToWorld(v);
         v.project(this.world.camera);
@@ -670,10 +683,14 @@ export class App {
     }
     this.setPointer(e);
 
-    // Wiring: clicking a component that is already selected routes to pin select
-    // (Unity: selected component click -> TrySelectPin).
+    if (this.rails.placing) {
+      const pt = this.planePoint();
+      if (pt) this.commitPlacing(pt);
+      return true;
+    }
+    // Terminals take priority over body selection, including the first click.
     const pinHit = this.pickPin(e.clientX, e.clientY);
-    if (this.rails.pendingWire && pinHit) {
+    if (pinHit) {
       this.handlePin(pinHit.group, pinHit.pin.userData.pinIndex);
       return true;
     }
@@ -681,19 +698,9 @@ export class App {
     const p = this.pick();
     if (p) {
       const id = p.group.userData.elementId;
-      if (this.rails.selection === id) {
-        // 已选中：先判接线柱命中（屏幕空间最近 pin）→ 接线；未命中 pin
-        // 才按本体处理（开关类=拨动开关）。顺序反了会让开关选中后点
-        // 接线柱永远被拨杆吞掉，无法连线。
-        if (pinHit && pinHit.group.userData.elementId === id) {
-          this.handlePin(p.group, pinHit.pin.userData.pinIndex);
-          return true;
-        }
-        if (this.toggleInteractive(id)) return true;
-      }
-      this.select(p.group);
-      // 接线进行中只允许选 pin / 选中元件查看 pin，不启动拖拽（防误拖乱跳）
-      if (!this.rails.pendingWire) {
+      if (this.rails.selection !== id) this.select(p.group);
+      // A plain tap opens the component action summary; only dragging moves it.
+      if (this.rails.selection === id && !this.experiment.getElement(id)?.locked && !this.rails.pendingWire) {
         this.rails.dragging = { id, moved: false };
         const el = this.experiment.getElement(id);
         this._dragStart = { x: el.position.x, z: el.position.z, px: e.clientX, py: e.clientY };
@@ -713,11 +720,6 @@ export class App {
       }
     }
 
-    if (this.rails.placing) {
-      const pt = this.planePoint();
-      if (pt) this.commitPlacing(pt);
-      return true;
-    }
     // 接线中点空白：取消本次接线
     if (this.rails.pendingWire) {
       this.cancelWire();
@@ -1150,19 +1152,23 @@ export class App {
   select(target) {
     const id = target && typeof target === "object" ? target.userData.elementId : target;
     this.rails.selection = id;
+    this.cancelWire();
     if (id) this.selectWire(null); // 选中元件时清除导线高亮
     for (const [eid, g] of this.elementObjects) setPinsVisible(g, eid === id || g === this.hover);
     if (!id) {
       this._selectBox.visible = false;
       this.ui.hideInspector();
+      this.ui.componentSummary.classList.add("hidden");
+      this.ui.componentActions.classList.add("hidden");
       return;
     }
     const g = this.elementObjects.get(id);
     const el = this.experiment.getElement(id);
     if (!g || !el) return;
+    this.ui.hideInspector();
     this._fitSelectBox(g);
     this._selectBox.visible = true;
-    this.showInspector(el);
+    this.showComponentSummary(el);
   }
 
   // ---- wire selection (Unity: 点导线选中，Delete 删除) --------------------
@@ -1205,13 +1211,90 @@ export class App {
       this.syncLED(el);
       this.ui.toast(`${el.label}：${el.properties["开关"] ? "闭合" : "断开"}`);
       this.scheduleSimulate();
-      this.showInspector(el);
+      if (this.ui.isSummaryOpen(id)) this.showComponentSummary(el);
+      else this.showInspector(el);
       return true;
     }
     return false;
   }
 
-  showInspector(el) {    const rows = [];
+  showComponentSummary(el) {
+    const group = this.elementObjects.get(el.id);
+    const point = group.getWorldPosition(new THREE.Vector3()).project(this.world.camera);
+    const box = this.canvas.getBoundingClientRect();
+    const x = box.left + (point.x + 1) * box.width / 2;
+    const y = box.top + (1 - point.y) * box.height / 2;
+    this.ui.showComponentSummary(el, x, y);
+    const actions = this.ui.componentActions;
+    actions.innerHTML = "";
+    const action = (label, icon, run, aria = label) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.title = label;
+      button.setAttribute("aria-label", aria);
+      button.innerHTML = icon;
+      button.addEventListener("click", (event) => { event.stopPropagation(); run(); });
+      actions.appendChild(button);
+    };
+    const locked = !!el.locked;
+    action(locked ? "解锁位置" : "固定位置", `<svg viewBox="0 0 24 24"><path d="M7 10V7a5 5 0 0 1 10 0m-11 7v-3h12v3l-2 2v5H8v-5z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="14" r="1" fill="currentColor"/></svg>`, () => {
+      el.locked = !el.locked;
+      this.showComponentSummary(el);
+      this.ui.toast(el.locked ? "元件位置已固定" : "元件位置已解锁");
+      this.autosave();
+    });
+    action("翻转方向", `<svg viewBox="0 0 24 24"><path d="M4 4v6h6M20 20v-6h-6M5 18a8 8 0 0 0 13-2M19 6A8 8 0 0 0 6 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`, () => this.rotateBy(el.id, Math.PI));
+    if (/Switch|Logic Input/.test(el.modelId)) {
+      const isOn = Number(el.properties["开关"] ?? 0) !== 0;
+      action(isOn ? "关闭开关" : "闭合开关", `<svg viewBox="0 0 24 24"><path d="M3 12h5m8 0h5M8 12l6-6m2 6a2 2 0 1 1 4 0 2 2 0 0 1-4 0ZM4 12a2 2 0 1 1 4 0 2 2 0 0 1-4 0Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`, () => this.toggleInteractive(el.id));
+    } else if (el.modelId === "Battery Source") {
+      const ideal = Number(el.properties["内阻"] || 0) === 0;
+      action(ideal ? "切换非理想电源" : "切换理想电源", `<svg viewBox="0 0 24 24"><path d="M4 8h16v12H4zM8 8V5h8v3M12 12v4m-2-2h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>`, () => {
+        el.properties["内阻"] = ideal ? 0.5 : 0;
+        this.scheduleSimulate();
+        this.showComponentSummary(el);
+      });
+    } else if (["Simple Ammeter", "Simple Voltmeter"].includes(el.modelId)) {
+      const ideal = Number(el.properties["理想模式"]) === 1;
+      action(ideal ? "切换非理想电表" : "切换理想电表", `<svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zM6 15a6 6 0 0 1 12 0M12 15l3-5" fill="none" stroke="currentColor" stroke-width="2"/></svg>`, () => {
+        el.properties["理想模式"] = ideal ? 0 : 1;
+        this.scheduleSimulate();
+        this.showComponentSummary(el);
+      });
+    }
+    actions.classList.remove("hidden");
+    this.updateComponentOverlays();
+  }
+
+  updateComponentOverlays() {
+    const id = this.rails.selection;
+    if (!id || this.ui.componentSummary.classList.contains("hidden")) return;
+    const group = this.elementObjects.get(id);
+    if (!group) return;
+    const projected = group.getWorldPosition(new THREE.Vector3()).project(this.world.camera);
+    const rect = this.canvas.getBoundingClientRect();
+    const x = rect.left + (projected.x + 1) * rect.width / 2;
+    const y = rect.top + (1 - projected.y) * rect.height / 2;
+    this.ui.positionComponentSummary(x, y);
+    this.ui.componentActions.style.left = `${Math.max(8, Math.min(x - 112, innerWidth - 240))}px`;
+    this.ui.componentActions.style.top = `${Math.max(8, Math.min(y + 50, innerHeight - 64))}px`;
+  }
+
+  openComponentDetails(id) {
+    const el = this.experiment.getElement(id);
+    if (!el) return;
+    this.ui.componentSummary.classList.add("hidden");
+    this.showInspector(el);
+  }
+
+  showInspector(el) {
+    if (!el) return;
+    const rows = [];
+    document.getElementById("more-menu").classList.add("hidden");
+    this.ui.componentSummary.classList.add("hidden");
+    this.ui.componentActions.classList.add("hidden");
+    document.getElementById("speed-bar").classList.add("hidden");
+    if (this.ui.chart.element?.id !== el.id) this.ui.chart.close();
     const supported = isSupported(el.modelId);
     const st = el.statistics || {};
     const powered = "电压" in st || "电流" in st || "状态" in st;
@@ -1224,12 +1307,13 @@ export class App {
       const n = Number(v);
       if (!Number.isFinite(n)) return "";
       const a = Math.abs(n);
-      const s = a >= 100 ? n.toFixed(0) : a >= 10 ? n.toFixed(1) : n.toFixed(2);
+      const s = String(Number(n.toFixed(a >= 100 ? 0 : a >= 10 ? 1 : 2)));
       return `${s} ${u}`;
     };
-    if ("电压" in st) rows.push({ type: "stat", label: "输出电压", value: fmt(st["电压"], "V") });
-    if ("电流" in st) rows.push({ type: "stat", label: "输出电流", value: fmt(st["电流"], "A") });
-    if ("功率" in st) rows.push({ type: "stat", label: "输出功率", value: fmt(st["功率"], "W") });
+    for (const [key, unit] of [["电压", "V"], ["电流", "A"], ["功率", "W"]]) {
+      rows.push({ type: "stat", label: `输出${key}`, value: fmt(st[key] ?? 0, unit),
+        onChart: () => this.ui.chart.open(el, key, unit) });
+    }
     if ("状态" in st) rows.push({ type: "stat", label: "输出状态", value: st["状态"] ? "H" : "L" });
 
     // 电学性质：可点击编辑的参数（点击弹出数值选择对话框，对照客户端）
@@ -1250,7 +1334,7 @@ export class App {
       }
       const unit = PROP_UNIT[k] || "";
       propRows.push({
-        label: k,
+        label: el.modelId === "Battery Source" && k === "电压" ? "输出电压" : k,
         value: fmtVal(v, unit),
         type: "value",
         editable: true,
@@ -1275,7 +1359,7 @@ export class App {
     this.ui.showInspector(
       el.label,
       rows,
-      () => this.rotate(el.id),
+      null,
       () => this.deleteElement(el.id),
       el.broken ? () => this.repair(el.id) : null, // Unity Button-Repair：仅烧毁时出现
     );
@@ -1299,7 +1383,7 @@ export class App {
     };
     this._vdialog = { el, key, unit, min, max, step, apply };
     this.ui.openValueDialog({
-      title: key,
+      title: el.modelId === "Battery Source" && key === "电压" ? "输出电压" : key,
       unit,
       value: cur,
       min,
@@ -1321,7 +1405,7 @@ export class App {
     if (!el || !el.broken) return;
     el.broken = false;
     el.statistics = {};
-    if (this.rails.selection === id) this.showInspector(el);
+    if (this.rails.selection === id && !this.ui.inspector.classList.contains("hidden")) this.showInspector(el);
     this.scheduleSimulate();
     this.ui.toast(`${el.label} 已维修`);
   }
@@ -1334,6 +1418,7 @@ export class App {
     if (g) g.rotation.y = el.rotY;
     if (this.rails.selection === id) this._fitSelectBox(g);
     this.syncWires();
+    if (this.rails.selection === id && this.ui.isSummaryOpen(id)) this.showComponentSummary(el);
     this.scheduleSimulate();
   }
 
@@ -1371,8 +1456,17 @@ export class App {
     const id = group.userData.elementId;
     const pending = this.rails.pendingWire;
     if (!pending) {
+      const connected = this.experiment.wires.filter((wire) =>
+        (wire.source === id && wire.sourcePin === pinIndex) || (wire.target === id && wire.targetPin === pinIndex));
+      if (connected.length) {
+        this.showWireDisconnect(connected);
+        return;
+      }
+      this.rails.wireDeleteSelection = null;
+      this.ui.removePins.classList.add("hidden");
       this.rails.pendingWire = { id, pinIndex };
-      const mesh = group.getObjectByName("pins").children[pinIndex];
+      const mesh = group.userData.pinMarkers[pinIndex];
+      mesh.visible = true;
       highlightPin(mesh, true);
       mesh.userData.hot = true;
       this.ui.showWireBar();
@@ -1383,20 +1477,14 @@ export class App {
       this.ui.toast("已取消接线");
       return;
     }
-    // Unity semantics: creating a wire between already-connected pins removes it.
+    // Existing connections are removed only through their explicit red controls.
     const existing = this.experiment.wires.find(
       (w) =>
         (w.source === pending.id && w.sourcePin === pending.pinIndex && w.target === id && w.targetPin === pinIndex) ||
         (w.source === id && w.sourcePin === pinIndex && w.target === pending.id && w.targetPin === pending.pinIndex),
     );
     if (existing) {
-      this.experiment.removeWire(existing);
-      this.clearWirePreview();
-      this.unmarkPendingPin();
-      this.rails.pendingWire = null;
-      this.syncWires();
-      this.scheduleSimulate();
-      this.ui.toast("已移除导线");
+      this.showWireDisconnect([existing]);
       return;
     }
     const w = this.experiment.addWire(pending.id, pending.pinIndex, id, pinIndex, this.wireColor);
@@ -1409,13 +1497,68 @@ export class App {
     }
   }
 
+  showWireDisconnect(wires) {
+    this.cancelWire();
+    this.rails.wireDeleteSelection = wires;
+    const keys = new Set();
+    for (const wire of wires) {
+      keys.add(`${wire.source}:${wire.sourcePin}`);
+      keys.add(`${wire.target}:${wire.targetPin}`);
+    }
+    this.ui.removePins.innerHTML = "";
+    for (const key of keys) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "wire-remove-pin";
+      button.textContent = "×";
+      button.setAttribute("aria-label", "断开此导线");
+      button.dataset.pin = key;
+      button.addEventListener("pointerdown", (event) => {
+        event.stopPropagation();
+        button.dataset.armed = "true";
+      });
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (button.dataset.armed !== "true") return;
+        delete button.dataset.armed;
+        const selected = this.rails.wireDeleteSelection || [];
+        const wire = selected.find((candidate) =>
+          `${candidate.source}:${candidate.sourcePin}` === key || `${candidate.target}:${candidate.targetPin}` === key);
+        if (!wire) return;
+        this.experiment.removeWire(wire);
+        this.syncWires();
+        this.scheduleSimulate();
+        this.ui.removePins.classList.add("hidden");
+        this.rails.wireDeleteSelection = null;
+      });
+      this.ui.removePins.appendChild(button);
+    }
+    this.ui.removePins.classList.remove("hidden");
+    this.updateWireDeletePins();
+  }
+
+  updateWireDeletePins() {
+    if (!this.rails.wireDeleteSelection?.length) return;
+    const rect = this.canvas.getBoundingClientRect();
+    for (const button of this.ui.removePins.children) {
+      const [id, pinText] = button.dataset.pin.split(":");
+      const group = this.elementObjects.get(id);
+      const world = group && pinWorld(group, Number(pinText));
+      if (!world) { button.hidden = true; continue; }
+      world.project(this.world.camera);
+      button.hidden = world.z < -1 || world.z > 1;
+      button.style.left = `${rect.left + (world.x + 1) * rect.width / 2}px`;
+      button.style.top = `${rect.top + (1 - world.y) * rect.height / 2}px`;
+    }
+  }
+
   // 清除接线起点的 pin 高亮（待定状态收尾共用；漏清会让 pin 永远
   // 保持放大高亮，看起来"取消了但显示还连着"）
   unmarkPendingPin() {
     const pending = this.rails.pendingWire;
     if (!pending) return;
     const pgrp = this.elementObjects.get(pending.id);
-    const m = pgrp?.getObjectByName("pins")?.children[pending.pinIndex];
+    const m = pgrp?.userData.pinMarkers[pending.pinIndex];
     if (m) {
       highlightPin(m, false);
       m.userData.hot = false;
@@ -1423,6 +1566,8 @@ export class App {
   }
 
   cancelWire() {
+    this.rails.wireDeleteSelection = null;
+    this.ui.removePins.classList.add("hidden");
     this.unmarkPendingPin();
     this.rails.pendingWire = null;
     this.clearWirePreview();
@@ -1577,7 +1722,9 @@ export class App {
         }
       }
       this.ui.setPerf(`首屏 ${this.firstFrameMs?.toFixed(0) || "-"} ms · analyze ${dt.toFixed(1)} ms`);
-      if (this.rails.selection) this.showInspector(this.experiment.getElement(this.rails.selection));
+      if (this.rails.selection && !this.ui.inspector.classList.contains("hidden")) {
+        this.ui.updateInspectorStats(this.experiment.getElement(this.rails.selection));
+      }
       if (verbose) this.ui.toast(`仿真完成（${dt.toFixed(1)} ms）`);
     } catch (err) {
       this.ui.toast("仿真失败：" + (err.message || err) + "（检查电路是否闭合、是否接地）");
@@ -1620,16 +1767,27 @@ export class App {
   // 保存为一个具名本地作品
   saveToLocal() {
     const def = "电路 " + new Date().toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
-    const name = (window.prompt("保存作品名称", def) || "").trim();
-    if (!name) return;
-    const entry = saveWork(name, this.experiment.toPlsave());
-    if (entry) this.ui.toast(`已保存「${name}」`);
-    else this.ui.toast("保存失败：本地存储空间不足");
+    this.ui.openSaveDialog(def, (name) => {
+      if (!name) return;
+      let image = null;
+      try {
+        const preview = document.createElement("canvas");
+        preview.width = 400;
+        preview.height = 250;
+        this.world.renderer.render(this.world.scene, this.world.camera);
+        preview.getContext("2d").drawImage(this.canvas, 0, 0, preview.width, preview.height);
+        image = preview.toDataURL("image/jpeg", 0.52);
+      } catch {}
+      const entry = saveWork(name, this.experiment.toPlsave(), image);
+      if (entry) this.ui.toast(`已保存「${name}」`);
+      else this.ui.toast("保存失败：本地存储空间不足");
+    });
   }
 
   openWorksPanel() {
     this.renderWorks();
     document.getElementById("works-panel")?.classList.remove("hidden");
+    this.ui.setPaletteOpen(true);
   }
 
   closeWorksPanel() {
@@ -1650,7 +1808,21 @@ export class App {
     }
     for (const w of works) {
       const row = document.createElement("div");
-      row.className = "work-row";
+      row.className = "work-card";
+      const preview = document.createElement("div");
+      preview.className = "work-preview";
+      preview.innerHTML = `<span>${new Date(w.savedAt).toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" })}</span>`;
+      if (w.thumbnail) {
+        const image = document.createElement("img");
+        image.src = w.thumbnail;
+        image.alt = `${w.name}电路预览`;
+        preview.prepend(image);
+      }
+      const docStatus = typeof w.doc?.Experiment?.StatusSave === "string" ? JSON.parse(w.doc.Experiment.StatusSave) : w.doc?.Experiment?.StatusSave;
+      const previewModel = docStatus?.Elements?.[0]?.ModelID;
+      if (!w.thumbnail && previewModel) thumbnail(previewModel).then((src) => {
+        const img = document.createElement("img"); img.src = src; img.alt = "电路预览元件"; preview.prepend(img);
+      }).catch(() => {});
       const info = document.createElement("div");
       info.className = "work-info";
       const nm = document.createElement("div");
@@ -1682,7 +1854,12 @@ export class App {
         deleteWork(w.id);
         this.renderWorks();
       };
-      row.append(info, load, del);
+      row.append(preview, info, load, del);
+      row.addEventListener("click", async (event) => {
+        if (event.target.closest("button")) return;
+        await this.applyDoc(w.doc, { toast: true });
+        this.closeWorksPanel();
+      });
       list.appendChild(row);
     }
   }
@@ -1864,27 +2041,50 @@ export class App {
     }
   }
 
+  advanceSimulation(dt) {
+    if (!this.running || !this.hasSimulated || !this.engine.circuit) return;
+    this._clkAcc = Math.min(this.speedRate * 2, this._clkAcc + dt * this.speedRate);
+    this._clockWindowMs += dt * 1000;
+    const started = performance.now();
+    let steps = 0;
+    while (this._clkAcc >= 1 && steps < 8 && performance.now() - started < 8) {
+      this.simulate(false);
+      this._clkAcc -= 1;
+      steps++;
+    }
+    this._clockWindowSteps += steps;
+    if (this._clockWindowMs < 2000) return;
+    const achieved = Math.max(1, Math.floor(this._clockWindowSteps * 1000 / this._clockWindowMs));
+    if (this.speedRate > achieved * 1.2) {
+      this.speedRate = achieved;
+      const slider = document.getElementById("speed-slider");
+      slider.max = String(achieved);
+      document.querySelector(".speed-ticks span:last-child").textContent = `${achieved}轮/s`;
+      this.syncSpeed();
+      this._clkAcc = 0;
+      this.ui.toast(`当前电路无法达到所设模拟速度，已自动降低上限至 ${achieved} 轮/s`);
+    }
+    this._clockWindowMs = 0;
+    this._clockWindowSteps = 0;
+  }
+
   loop() {
     this._lastT = performance.now();
+    this._roundTime = this._lastT;
     this._clkAcc = 0;
+    this._clockWindowMs = 0;
+    this._clockWindowSteps = 0;
     const render = () => {
       requestAnimationFrame(render);
       const now = performance.now();
       const dt = Math.min(0.1, (now - this._lastT) / 1000);
       this._lastT = now;
-      // 数字时钟驱动（Unity Speed 档位：1s/s = 每秒 1 次 clk 步进）
-      if (this.running && this.hasSimulated && this.engine.circuit) {
-        const rate = [1, 2, 0.5, 0.2][this.speedIdx] ?? 1;
-        this._clkAcc += dt * rate;
-        if (this._clkAcc >= 1) {
-          const steps = Math.floor(this._clkAcc);
-          this._clkAcc -= steps;
-          for (let i = 0; i < steps; i++) this.engine.digitalClk();
-          this.scheduleSimulate();
-        }
-      }
-      this.applyJoystick();
+      this.advanceSimulation((now - this._roundTime) / 1000);
+      this._roundTime = now;
       this.world.controls.update();
+      this.applyJoystick();
+      this.updateWireDeletePins();
+      this.updateComponentOverlays();
       this.updateArrows(now);
       if (this.rails.selection) {
         const g = this.elementObjects.get(this.rails.selection);
@@ -1894,6 +2094,7 @@ export class App {
       this.updateMeters(dt);
       this.updateEffects(dt, now);
       this.updateLabels();
+      this.ui.chart.update(now, dt, this.running);
 
       this.frames = (this.frames || 0) + 1;
       // 复用本帧开头取的 now（841 行曾重复声明 const now，导致构建失败）

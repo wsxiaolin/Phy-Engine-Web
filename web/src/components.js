@@ -24,7 +24,7 @@ async function template(modelId) {
 
 const PIN_RADIUS = 0.008;
 const pinGeo = new THREE.SphereGeometry(PIN_RADIUS, 10, 8);
-const pinMatIdle = new THREE.MeshBasicMaterial({ color: 0x9aa7b8, transparent: true, opacity: 0.55 });
+const pinMatIdle = new THREE.MeshBasicMaterial({ color: 0xffdc51, transparent: true, opacity: 0.4, depthWrite: false });
 const pinMatHot = new THREE.MeshBasicMaterial({ color: 0x2f7de1 });
 
 // 接线柱来源二选一（2026-10-21 起默认 GLB 网格）：
@@ -85,6 +85,7 @@ export async function createComponent(modelId, { pickable = true } = {}) {
   group.add(clone);
 
   const pins = pinsOf(modelId);
+  group.userData.pinMarkers = [];
   const anchors = new THREE.Group();
   anchors.name = "pins";
   group.add(anchors);
@@ -121,6 +122,7 @@ export async function createComponent(modelId, { pickable = true } = {}) {
     marker.userData.isPin = true;
     marker.visible = false; // shown on hover / wire mode
     anchors.add(marker);
+    group.userData.pinMarkers.push(marker);
   }
   group.userData.pinLocal = pins.map((p) => new THREE.Vector3(p.position[0], p.position[1], p.position[2]));
   group.userData.pinNames = pins.map((p) => p.name);
@@ -147,7 +149,10 @@ export function setPinsVisible(group, visible) {
   if (!anchors) return;
   anchors.children.forEach((m) => {
     // 金属柱常驻；仅切换拾取标记球
-    if (m.geometry === pinGeo) m.visible = visible;
+    if (m.geometry === pinGeo) {
+      m.visible = visible;
+      if (!m.userData.hot) m.scale.setScalar(visible ? 1.45 : 1);
+    }
   });
 }
 
@@ -182,13 +187,13 @@ function thumbRig() {
   return _thumbRig;
 }
 
-export async function thumbnail(modelId, w = 124, h = 112) {
+export async function thumbnail(modelId, w = 240, h = 160) {
   if (thumbCache.has(modelId)) return thumbCache.get(modelId);
+  const src = await template(modelId);
   const { renderer, scene, cam } = thumbRig();
   renderer.setSize(w, h, false);
   cam.aspect = w / h;
   cam.updateProjectionMatrix();
-  const src = await template(modelId);
   const clone = src.clone(true);
   const box = new THREE.Box3().setFromObject(clone);
   const size = box.getSize(new THREE.Vector3());
@@ -196,9 +201,24 @@ export async function thumbnail(modelId, w = 124, h = 112) {
   clone.position.sub(center);
   scene.add(clone);
   const r = Math.max(size.x, size.y, size.z) || 1;
-  const dist = (r / (2 * Math.tan((32 * Math.PI) / 360))) * 1.85;
-  cam.position.set(dist * 0.7, dist * 0.6, dist * 0.88);
-  cam.lookAt(0, 0, 0);
+  let dist = r;
+  const corners = [];
+  for (const x of [-size.x / 2, size.x / 2]) {
+    for (const y of [-size.y / 2, size.y / 2]) {
+      for (const z of [-size.z / 2, size.z / 2]) corners.push(new THREE.Vector3(x, y, z));
+    }
+  }
+  for (let attempt = 0; attempt < 20; attempt++) {
+    cam.position.set(dist * 0.7, dist * 0.6, dist * 0.88);
+    cam.lookAt(0, 0, 0);
+    cam.updateMatrixWorld(true);
+    const fits = corners.every((corner) => {
+      const projected = corner.clone().project(cam);
+      return Math.abs(projected.x) <= 0.88 && Math.abs(projected.y) <= 0.88 && projected.z < 1;
+    });
+    if (fits) break;
+    dist *= 1.12;
+  }
   renderer.render(scene, cam);
   const url = renderer.domElement.toDataURL("image/png");
   scene.remove(clone);

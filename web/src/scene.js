@@ -14,7 +14,7 @@ export function initScene(canvas) {
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 0.92;
+  renderer.toneMappingExposure = 1.1;
 
   const scene = new THREE.Scene();
   // 天空渐变：窗外应看到明亮的天光，而非一块死板的纯色。
@@ -25,10 +25,7 @@ export function initScene(canvas) {
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
   scene.environmentIntensity = 0.38;
 
-  // 相机：轨道式，绕桌面中心的视点（pivot）旋转/缩放。默认俯视桌子，
-  // 高度更高、距离更近，便于操作桌面元件。
-  // 约定：拖动=平移 pivot，滚轮/双指=远近，左下陀螺仪=俯仰角。
-  const DEFAULT_CAM = new THREE.Vector3(0, 1.55, -1.05);
+  const DEFAULT_CAM = new THREE.Vector3(0, 1.65, -0.65);
   const DEFAULT_TARGET = new THREE.Vector3(0, 0.78, 0.1);
   const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.02, 100);
   camera.position.copy(DEFAULT_CAM);
@@ -36,8 +33,7 @@ export function initScene(canvas) {
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.target.copy(DEFAULT_TARGET);
   controls.enableDamping = false;
-  // 全部内置输入关闭：相机由自定义手势驱动（拖动平移、滚轮/双指缩放、
-  // 陀螺仪调俯仰），避免 OrbitControls 抢占拖拽导致“一动就飞出房间”。
+  // Custom gestures own pan/zoom so OrbitControls cannot intercept wiring.
   controls.enableRotate = false;
   controls.enablePan = false;
   controls.enableZoom = false;

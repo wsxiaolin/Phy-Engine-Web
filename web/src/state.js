@@ -49,7 +49,7 @@ export class Experiment {
     this.wires = [];
   }
 
-  addElement({ modelId, label, position, rotY = 0, properties = {}, statistics = {}, identifier = null, broken = false }) {
+  addElement({ modelId, label, position, rotY = 0, properties = {}, statistics = {}, identifier = null, broken = false, locked = false }) {
     const el = {
       id: identifier || newId(modelId),
       modelId,
@@ -59,6 +59,7 @@ export class Experiment {
       properties,
       statistics: { ...statistics },
       broken,
+      locked,
     };
     this.elements.push(el);
     return el;
@@ -112,7 +113,7 @@ export class Experiment {
         IsBroken: e.broken,
         // 引擎 element 构造器同款字段（physicslab.h element::create 数据模板），
         // Unity 端缺省可读，写全保证与引擎 dump 形状一致。
-        IsLocked: false,
+        IsLocked: !!e.locked,
         DiagramCached: false,
         DiagramPosition: { X: 0, Y: 0, Magnitude: 0 },
         DiagramRotation: 0,
@@ -229,6 +230,7 @@ export class Experiment {
         statistics: e.Statistics || {},
         identifier: e.Identifier,
         broken: !!e.IsBroken,
+        locked: !!e.IsLocked,
       });
     }
     for (const w of status.Wires || []) {
