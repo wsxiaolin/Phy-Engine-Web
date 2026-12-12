@@ -34,7 +34,11 @@ export function categories() {
 }
 
 export function itemsIn(category) {
-  return catalog().filter((e) => (e.Categories || []).includes(category));
+  const items = catalog().filter((e) => (e.Categories || []).includes(category));
+  if (category !== "基础电路") return items;
+  const order = ["Battery Source", "Student Source", "Incandescent Lamp", "Simple Switch", "SPDT Switch", "DPDT Switch", "Slide Rheostat", "Resistor"];
+  const rank = (item) => { const i = order.indexOf(item.ModelID); return i < 0 ? order.length : i; };
+  return items.sort((a, b) => rank(a) - rank(b));
 }
 
 // ModelIDs the engine backend can currently simulate (docs/ENGINE_API.md §4).

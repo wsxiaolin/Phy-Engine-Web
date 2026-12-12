@@ -1,5 +1,6 @@
 import { categories, itemsIn, isSupported, WIRE_COLORS } from "./catalog.js";
 import { thumbnail } from "./components.js";
+import { StatisticsChart } from "./chart.js";
 
 export class UI {
   constructor() {
@@ -15,6 +16,26 @@ export class UI {
     this.labelsEl = document.getElementById("labels");
     this.fpsEl = document.getElementById("fps");
     this.perfEl = document.getElementById("perf");
+    this.chart = new StatisticsChart();
+    this.componentSummary = document.getElementById("component-summary");
+    this.componentActions = document.getElementById("component-actions");
+    this.removePins = document.getElementById("wire-remove-pins");
+    document.getElementById("save-cancel").addEventListener("click", () => this.closeSaveDialog());
+    document.getElementById("save-dialog").addEventListener("pointerdown", (event) => {
+      if (event.target.id === "save-dialog") this.closeSaveDialog();
+    });
+    document.getElementById("save-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      this.onSave?.(document.getElementById("save-name").value.trim());
+      this.closeSaveDialog();
+    });
+    document.getElementById("inspector-close").addEventListener("click", () => {
+      if (this.onInspectorClose) this.onInspectorClose(); else this.hideInspector();
+    });
+    document.getElementById("save-dialog").addEventListener("keydown", (event) => {
+      if (event.key === "Escape") { event.preventDefault(); this.closeSaveDialog(); }
+    });
+    this.componentSummary.addEventListener("pointerdown", (event) => event.stopPropagation());
     this._toastTimer = null;
     this.labels = new Map();
     this._paletteOpen = true;
@@ -30,7 +51,7 @@ export class UI {
     this.vdlgSliderWrap = document.getElementById("vdlg-slider-wrap");
     this.vdlgKbWrap = document.getElementById("vdlg-kb-wrap");
     this._vdialogCfg = null;
-    document.body.classList.add("palette-open"); // 初始展开，与 setPaletteOpen 同步
+    this.setPaletteOpen(true);
     this.bindDrawerGesture(); // 移动端：元件抽屉上下滑动开合（Unity 平板同款）
     this.bindValueDialog();
     this.bindKeyboardAware();
@@ -41,17 +62,40 @@ export class UI {
     if (!dlg) return;
     document.getElementById("vdlg-close")?.addEventListener("click", () => this.closeValueDialog());
     dlg.addEventListener("pointerdown", (e) => { if (e.target === dlg) this.closeValueDialog(); });
+    dlg.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        this.closeValueDialog();
+      } else if (e.key === "Tab") {
+        const controls = [...dlg.querySelectorAll("button, input")].filter((el) => el.getClientRects().length && !el.disabled);
+        const first = controls[0], last = controls.at(-1);
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      }
+    });
     dlg.querySelectorAll(".vdlg-tab").forEach((t) => {
       t.addEventListener("click", () => this.setValueDialogMode(t.dataset.mode));
     });
     this.vdlgRange?.addEventListener("input", () => {
-      const v = Number(this.vdlgRange.value);
-      if (this.vdlgCur) this.vdlgCur.textContent = this._fmtTick(v);
-      this._vdialogCfg?.onChange?.(v);
+      const cfg = this._vdialogCfg;
+      const ratio = Number(this.vdlgRange.value) / 1000;
+      const raw = cfg.min > 0 ? cfg.min * (cfg.max / cfg.min) ** ratio : cfg.min + (cfg.max - cfg.min) * ratio;
+      const v = Math.min(cfg.max, Math.max(cfg.min, Number((Math.round(raw / cfg.step) * cfg.step).toFixed(8))));
+      cfg.value = v;
+      this.vdlgInput.value = String(v);
+      this.updateValueSlider(v);
+      cfg.onChange?.(v);
     });
     this.vdlgInput?.addEventListener("input", () => {
+      const cfg = this._vdialogCfg;
       const v = Number(this.vdlgInput.value);
-      if (Number.isFinite(v)) this._vdialogCfg?.onChange?.(v);
+      const valid = this.vdlgInput.value.trim() !== "" && Number.isFinite(v) && v >= cfg.min && v <= cfg.max;
+      this.vdlgInput.setAttribute("aria-invalid", String(!valid));
+      if (valid) {
+        cfg.value = v;
+        this.updateValueSlider(v);
+        cfg.onChange?.(v);
+      }
     });
   }
 
@@ -75,8 +119,8 @@ export class UI {
     const u = this._vdialogCfg?.unit || "";
     const n = Number(v);
     const a = Math.abs(n);
-    const s = a >= 100 ? n.toFixed(0) : a >= 10 ? n.toFixed(1) : n.toFixed(2);
-    return u ? `${s} ${u}` : s;
+    const s = String(Number(n.toFixed(a >= 100 ? 0 : a >= 10 ? 1 : 2)));
+    return u ? `${s}${u}` : s;
   }
 
   setValueDialogMode(mode) {
@@ -91,27 +135,42 @@ export class UI {
   }
 
   openValueDialog(cfg) {
+    this._dialogPreviousFocus = document.activeElement;
     this._vdialogCfg = cfg;
+    this.vdlgInput.setAttribute("aria-invalid", "false");
     if (this.vdlgTitle) this.vdlgTitle.textContent = cfg.title;
     if (this.vdlgUnit) this.vdlgUnit.textContent = cfg.unit || "";
     const r = this.vdlgRange;
     if (r) {
-      r.min = String(cfg.min);
-      r.max = String(cfg.max);
-      r.step = String(cfg.step);
-      r.value = String(cfg.value);
+      r.min = "0";
+      r.max = "1000";
+      r.step = "1";
     }
     if (this.vdlgMin) this.vdlgMin.textContent = this._fmtTick(cfg.min);
     if (this.vdlgMax) this.vdlgMax.textContent = this._fmtTick(cfg.max);
-    if (this.vdlgCur) this.vdlgCur.textContent = this._fmtTick(cfg.value);
+    this.updateValueSlider(cfg.value);
     if (this.vdlgInput) this.vdlgInput.value = String(cfg.value);
     this.setValueDialogMode("slider");
     this.vdialog?.classList.remove("hidden");
+    document.getElementById("vdlg-close").focus();
+  }
+
+  updateValueSlider(value) {
+    if (this.vdlgCur) this.vdlgCur.textContent = this._fmtTick(value);
+    const { min, max } = this._vdialogCfg;
+    const ratio = min > 0 ? Math.log(value / min) / Math.log(max / min) : (value - min) / (max - min || 1);
+    const progress = `${Math.min(1, Math.max(0, ratio)) * 100}%`;
+    this.vdlgRange.value = String(Math.round(ratio * 1000));
+    this.vdlgRange.style.setProperty("--progress", progress);
+    this.vdialog.querySelector(".vdlg-ticks").style.setProperty("--progress", progress);
   }
 
   closeValueDialog() {
     this.vdialog?.classList.add("hidden");
     if (this.vdlgInput) this.vdlgInput.blur();
+    this.vdialog.style.paddingBottom = "";
+    this.vdialog.style.alignItems = "";
+    this._dialogPreviousFocus?.focus();
   }
 
   // 抽屉滑动手势：在 tab 栏（把手区）上下滑动 >30px 切换开合；
@@ -155,7 +214,8 @@ export class UI {
       this._renderToken = token;
       this.cardsEl.innerHTML = "";
       for (const item of itemsIn(active)) {
-        const card = document.createElement("div");
+        const card = document.createElement("button");
+        card.type = "button";
         card.className = "pcard" + (isSupported(item.ModelID) ? "" : " unsupported");
         card.title = item.ModelID + (isSupported(item.ModelID) ? "" : "（引擎暂不支持，仅摆放）");
         const img = document.createElement("img");
@@ -182,13 +242,20 @@ export class UI {
       }
       this.cardsEl.scrollLeft = 0;
     };
+    this.tabsEl.setAttribute("role", "tablist");
     for (const c of cats) {
-      const t = document.createElement("div");
+      const t = document.createElement("button");
+      t.type = "button";
+      t.setAttribute("role", "tab");
+      t.setAttribute("aria-selected", String(c === active));
       t.className = "tab" + (c === active ? " active" : "");
       t.textContent = c;
       t.addEventListener("click", () => {
         active = c;
-        [...this.tabsEl.children].forEach((x) => x.classList.toggle("active", x.textContent === c));
+        [...this.tabsEl.children].forEach((x) => {
+          x.classList.toggle("active", x.textContent === c);
+          x.setAttribute("aria-selected", String(x.textContent === c));
+        });
         render();
       });
       this.tabsEl.appendChild(t);
@@ -199,6 +266,8 @@ export class UI {
   setPaletteOpen(open) {
     this._paletteOpen = open;
     this.palette.classList.toggle("collapsed", !open);
+    this.palette.inert = !open;
+    document.getElementById("btn-add").setAttribute("aria-expanded", String(open));
     // 抽屉展开时让开摇杆：窄屏下 joystick(z6) 压住抽屉首排卡片，无法点选
     document.body.classList.toggle("palette-open", open);
   }
@@ -232,7 +301,65 @@ export class UI {
     this.wirebar.classList.add("hidden");
   }
 
+  isSummaryOpen(id) {
+    return !this.componentSummary.classList.contains("hidden") && this.componentSummary.dataset.id === id;
+  }
+
+  showComponentSummary(element, x, y) {
+    this.componentSummary.dataset.id = element.id;
+    this.componentSummary.innerHTML = "";
+    const title = document.createElement("button");
+    title.className = "summary-title";
+    title.textContent = element.label;
+    title.setAttribute("aria-label", `${element.label}，打开详细属性`);
+    title.addEventListener("click", () => this.onExpandSummary?.(element.id));
+    this.componentSummary.appendChild(title);
+    const stats = Object.entries(element.properties).slice(0, 2);
+    for (const [key, value] of stats) {
+      const row = document.createElement("div");
+      row.className = "summary-row";
+      const unit = ({ 电压: "V", 输出电压: "V", 电流: "A", 电阻: "Ω", 内阻: "Ω" })[key] || "";
+      const label = document.createElement("span");
+      label.textContent = key;
+      const number = document.createElement("strong");
+      number.textContent = value;
+      const suffix = document.createElement("i");
+      suffix.textContent = unit;
+      row.append(label, number, suffix);
+      this.componentSummary.appendChild(row);
+    }
+    this.positionComponentSummary(x, y);
+    this.componentSummary.classList.remove("hidden");
+    this.componentActions.classList.remove("hidden");
+  }
+
+  positionComponentSummary(x, y) {
+    this.componentSummary.style.left = "auto";
+    this.componentSummary.style.top = "0";
+    this.componentSummary.style.right = "0";
+  }
+  openSaveDialog(defaultName, onSave) {
+    this.onSave = onSave;
+    const dialog = document.getElementById("save-dialog");
+    const input = document.getElementById("save-name");
+    input.value = defaultName;
+    dialog.classList.remove("hidden");
+    input.focus();
+    input.select();
+  }
+
+  closeSaveDialog() {
+    document.getElementById("save-dialog").classList.add("hidden");
+    this.onSave = null;
+  }
+
+  syncSidePanel() {
+    const open = !this.inspector.classList.contains("hidden") || !document.getElementById("more-menu").classList.contains("hidden");
+    document.body.classList.toggle("side-open", open);
+  }
+
   showInspector(title, rows, onRotate, onDelete, onRepair) {
+    const scrollTop = this.inspector.scrollTop;
     this.inspTitle.textContent = title;
     this.inspRows.innerHTML = "";
     const chartIcon = () => {
@@ -247,13 +374,18 @@ export class UI {
       if (row.type === "section") {
         const h = document.createElement("div");
         h.className = "insp-section";
-        h.textContent = row.label;
+        const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        icon.setAttribute("viewBox", "0 0 24 24");
+        icon.innerHTML = row.label === "空间位置"
+          ? '<path d="M12 22S4 13 4 8a8 8 0 1 1 16 0c0 5-8 14-8 14Z" fill="currentColor"/><circle cx="12" cy="8" r="2.5" fill="white"/>'
+          : '<path d="M8 18v3h8v-3M9 16c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9Z" fill="none" stroke="currentColor" stroke-width="1.5"/>';
+        h.append(icon, document.createTextNode(row.label));
         this.inspRows.appendChild(h);
         continue;
       }
       if (row.type === "note") {
         const n = document.createElement("div");
-        n.className = "row";
+        n.className = "row insp-note";
         const lb = document.createElement("span");
         lb.className = "row-label";
         lb.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M13 4L6 14h5l-1 6 7-10h-5z" fill="none" stroke="#e0574a" stroke-width="1.6" stroke-linejoin="round"/></svg>';
@@ -268,21 +400,30 @@ export class UI {
       }
       const r = document.createElement("div");
       r.className = "row";
+      r.dataset.property = row.label;
       const label = document.createElement("span");
       label.className = "row-label";
-      if (row.type === "stat" || row.type === "note-stat") label.append(chartIcon());
-      label.append(document.createTextNode(" " + row.label));
+      label.append(document.createTextNode(row.label));
+      if (row.onChart) {
+        const chart = document.createElement("button");
+        chart.className = "stat-chart";
+        chart.setAttribute("aria-label", `${row.label}时间图表`);
+        chart.append(chartIcon());
+        chart.onclick = row.onChart;
+        label.append(chart);
+      }
+      if (/^(位置|角度)/.test(row.label)) r.classList.add("coordinate");
       if (row.type === "stat" || row.type === "note-stat") {
         const v = document.createElement("span");
         v.className = "stat";
-        v.textContent = row.value;
+        this.setStatistic(v, row.value);
         r.append(label, v);
       } else if (row.type === "value") {
         // 可点击编辑：显示当前值+单位，点击弹出数值选择对话框
         r.classList.add("editable");
         const v = document.createElement("span");
         v.className = "stat";
-        v.textContent = row.value;
+        this.setStatistic(v, row.value);
         r.append(label, v);
         r.addEventListener("click", () => row.onClick?.());
       } else if (row.type === "select") {
@@ -330,10 +471,40 @@ export class UI {
       actions.appendChild(b);
     }
     this.inspector.classList.remove("hidden");
+    this.inspector.scrollTop = scrollTop;
+    this.syncSidePanel();
+  }
+
+  updateInspectorStats(element) {
+    if (!element || this.inspector.classList.contains("hidden")) return;
+    const stats = element.statistics || {};
+    const fmt = (value, unit) => `${String(Number(Number(value || 0).toFixed(2)))} ${unit}`;
+    const values = { 输出电压: fmt(stats.电压, "V"), 输出电流: fmt(stats.电流, "A"), 输出功率: fmt(stats.功率, "W"), 输出状态: stats.状态 ? "H" : "L" };
+    for (const row of this.inspRows.querySelectorAll(".row[data-property]")) {
+      const value = values[row.dataset.property];
+      const stat = row.querySelector(".stat");
+      if (value !== undefined && stat) {
+        stat.replaceChildren();
+        this.setStatistic(stat, value);
+      }
+    }
+    const status = this.inspRows.querySelector(".insp-note .row-label");
+    if (status) status.lastChild.textContent = " " + ("电压" in stats || "电流" in stats || "状态" in stats ? "已通电" : "尚未通电");
+  }
+
+  setStatistic(element, value) {
+    const match = String(value ?? "").match(/^(.*?)\s+(V|A|W|Ω|F|H|Hz|°)$/);
+    if (!match) { element.textContent = value; return; }
+    const unit = document.createElement("span");
+    unit.className = "stat-unit";
+    unit.textContent = ` ${match[2]}`;
+    element.append(document.createTextNode(match[1]), unit);
   }
 
   hideInspector() {
     this.inspector.classList.add("hidden");
+    this.chart.close();
+    this.syncSidePanel();
   }
 
   toast(msg) {

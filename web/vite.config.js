@@ -60,7 +60,7 @@ export default defineConfig({
   server: {
     host: true,
     port: 5173,
-    allowedHosts: [".monkeycode-ai.online"],
+    allowedHosts: [".monkeycode-ai.online", ".prod-runtime.all-hands.dev"],
     proxy: {
       // 社区 API 不允许浏览器跨域，开发/预览时经 Vite 代理转发。
       "/community-api": {

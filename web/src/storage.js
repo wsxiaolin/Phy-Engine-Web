@@ -49,10 +49,10 @@ export function listWorks() {
   return Array.isArray(arr) ? arr : [];
 }
 
-export function saveWork(name, doc) {
+export function saveWork(name, doc, thumbnail = null) {
   const works = listWorks();
   const id = `${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 6)}`;
-  const entry = { id, name: name || "未命名作品", savedAt: Date.now(), doc };
+  const entry = { id, name: name || "未命名作品", savedAt: Date.now(), doc, thumbnail };
   works.unshift(entry);
   // 最多保留 30 个，超出丢最旧
   const trimmed = works.slice(0, 30);
