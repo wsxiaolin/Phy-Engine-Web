@@ -1,10 +1,13 @@
 // 物理实验室社区客户端（浏览器侧）。经 Vite 代理 /community-api 匿名访问社区 API，
 // 读取实验列表与完整存档（StatusSave），供前端加载预览。协议见 plweb-skill。
 
+import { isPortalEmbedded, requestPortalAPI } from "./embed-bridge.js";
+
 const BASE = "/community-api";
 let _auth = null; // { token, authCode }
 
 async function post(path, body) {
+  if (isPortalEmbedded()) return requestPortalAPI(path, body);
   const headers = { "Content-Type": "application/json", "x-API-Version": "2502" };
   if (_auth?.token) headers["x-API-Token"] = _auth.token;
   if (_auth?.authCode) headers["x-API-AuthCode"] = _auth.authCode;
@@ -27,7 +30,7 @@ async function post(path, body) {
 
 // 匿名鉴权（Login/Password 为空即游客会话）
 async function ensureAuth() {
-  if (_auth) return;
+  if (isPortalEmbedded() || _auth) return;
   const headers = { "Content-Type": "application/json", "x-API-Version": "2502" };
   const res = await fetch(BASE + "/Users/Authenticate", {
     method: "POST",
