@@ -10,6 +10,7 @@ import { METER_MODELS, MULTIMETER_MODES, expandMeters, meterStatistics, multimet
 import { setLoading } from "./loading.js";
 import { saveAutosave, loadAutosave, saveWork, listWorks, deleteWork } from "./storage.js";
 import { queryExperiments, getExperiment, toLocalDoc } from "./community.js";
+import { isPortalEmbedded, notifyPortal } from "./embed-bridge.js";
 
 const SNAP = 0; // Unity has no grid snapping; free continuous placement.
 const TABLE_HALF_X = 0.74;
@@ -110,7 +111,7 @@ export class App {
     requestAnimationFrame(() =>
       requestAnimationFrame(async () => {
         try {
-          await this.restoreAutosave();
+          if (!isPortalEmbedded()) await this.restoreAutosave();
         } catch {}
         this._onReady?.();
       }),
@@ -236,7 +237,10 @@ export class App {
     document.getElementById("community-refresh")?.addEventListener("click", () => this.loadCommunityList());
     document.getElementById("community-sort")?.addEventListener("change", () => this.loadCommunityList());
 
-    document.getElementById("btn-back").onclick = () => this.ui.toast("返回");
+    document.getElementById("btn-back").onclick = () => {
+      if (isPortalEmbedded()) notifyPortal("editor:back");
+      else this.ui.toast("返回");
+    };
     document.getElementById("btn-wire").onclick = () => this.ui.toggleWireBar();
 
     this.bindJoystick();
@@ -1748,6 +1752,7 @@ export class App {
   // 临时自动存档：任何改动后写入 localStorage，刷新可恢复
   autosave() {
     saveAutosave(this.experiment.toPlsave());
+    notifyPortal("editor:changed");
   }
 
   // 恢复上次自动存档（若存在）

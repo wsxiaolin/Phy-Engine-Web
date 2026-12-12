@@ -86,5 +86,11 @@ export default defineConfig({
   build: {
     target: "esnext",
     chunkSizeWarningLimit: 4096,
+    rollupOptions: {
+      input: {
+        main: path.join(root, "index.html"),
+        embed: path.join(root, "embed.html"),
+      },
+    },
   },
 });
