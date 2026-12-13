@@ -51,12 +51,12 @@ export function connectPortal(app) {
           await app.loadJson(root);
           post("editor:response", { id: message.id, result: { loaded: true } });
         } else {
-          app.world.renderer.render(app.world.scene, app.world.camera);
           const thumb = document.createElement("canvas");
           thumb.width = 400; thumb.height = 250;
-          thumb.getContext("2d").drawImage(app.canvas, 0, 0, thumb.width, thumb.height);
+          const context = thumb.getContext("2d");
+          if (context) context.drawImage(app.canvas, 0, 0, thumb.width, thumb.height);
           post("editor:response", { id: message.id, result: {
-            document: app.experiment.toPlsave(), thumbnail: thumb.toDataURL("image/jpeg", 0.6),
+            document: app.experiment.toPlsave(), thumbnail: context ? thumb.toDataURL("image/jpeg", 0.6) : null,
           } });
         }
       } catch (error) {

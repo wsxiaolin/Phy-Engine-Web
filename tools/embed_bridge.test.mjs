@@ -101,6 +101,28 @@ test('parse and model failures preserve the current document', async () => {
   }
 });
 
+test('snapshot remains available if thumbnail rendering is unavailable', async () => {
+  const responses = [];
+  const parent = { postMessage: message => responses.push(message) };
+  let handler;
+  const app = {
+    canvas: {},
+    world: { renderer: { render() { throw new Error('renderer should not be forced to render'); } } },
+    experiment: { toPlsave: () => ({ Type: 0 }) },
+  };
+  const context = vm.createContext({
+    window: { parent, addEventListener: (type, callback) => { if (type === 'message') handler = callback; } },
+    location: { origin, search: '?portal=1' }, URLSearchParams, setTimeout, clearTimeout, app,
+    document: { createElement: () => ({ getContext: () => null }) },
+  });
+  vm.runInContext(`${bridgeSource}\nconnectPortal(app);`, context);
+  handler({ source: parent, origin, data: { channel, type: 'editor:snapshot', id: 'snapshot' } });
+  await tick();
+  assert.equal(responses[0].id, 'snapshot');
+  assert.deepEqual(responses[0].result.document, { Type: 0 });
+  assert.equal(responses[0].result.thumbnail, null);
+});
+
 test('embedded autosave preserves the standalone recovery document', async () => {
   const source = await readFile(new URL('../web/src/app.js', import.meta.url), 'utf8');
   const method = source.match(/\n  autosave\(\) \{([\s\S]*?)\n  \}/)[1];
