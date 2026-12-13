@@ -10,6 +10,7 @@ import { METER_MODELS, MULTIMETER_MODES, expandMeters, meterStatistics, multimet
 import { setLoading } from "./loading.js";
 import { saveAutosave, loadAutosave, saveWork, listWorks, deleteWork } from "./storage.js";
 import { queryExperiments, getExperiment, toLocalDoc } from "./community.js";
+import { isPortalEmbedded, notifyPortal } from "./embed-bridge.js";
 
 const SNAP = 0; // Unity has no grid snapping; free continuous placement.
 const TABLE_HALF_X = 0.74;
@@ -110,7 +111,7 @@ export class App {
     requestAnimationFrame(() =>
       requestAnimationFrame(async () => {
         try {
-          await this.restoreAutosave();
+          if (!isPortalEmbedded()) await this.restoreAutosave();
         } catch {}
         this._onReady?.();
       }),
@@ -236,7 +237,10 @@ export class App {
     document.getElementById("community-refresh")?.addEventListener("click", () => this.loadCommunityList());
     document.getElementById("community-sort")?.addEventListener("change", () => this.loadCommunityList());
 
-    document.getElementById("btn-back").onclick = () => this.ui.toast("返回");
+    document.getElementById("btn-back").onclick = () => {
+      if (isPortalEmbedded()) notifyPortal("editor:back");
+      else this.ui.toast("返回");
+    };
     document.getElementById("btn-wire").onclick = () => this.ui.toggleWireBar();
 
     this.bindJoystick();
@@ -833,8 +837,8 @@ export class App {
     this.scheduleSimulate();
   }
 
-  async instantiate(el) {
-    const group = await createComponent(el.modelId);
+  async instantiate(el, preparedGroup) {
+    const group = preparedGroup || await createComponent(el.modelId);
     group.userData.elementId = el.id;
     group.position.set(el.position.x, el.position.y, el.position.z);
     group.rotation.y = el.rotY || 0;
@@ -1747,7 +1751,8 @@ export class App {
 
   // 临时自动存档：任何改动后写入 localStorage，刷新可恢复
   autosave() {
-    saveAutosave(this.experiment.toPlsave());
+    if (!isPortalEmbedded()) saveAutosave(this.experiment.toPlsave());
+    notifyPortal("editor:changed");
   }
 
   // 恢复上次自动存档（若存在）
@@ -1866,15 +1871,18 @@ export class App {
 
   // 载入一份 .plsave 文档（外部导入 / 本地作品 / 自动存档共用）
   async applyDoc(root, { toast = true } = {}) {
+    const exp = Experiment.fromPlsave(root);
+    // Parse and fetch every model before replacing the user's current document.
+    const groups = [];
+    for (const el of exp.elements) groups.push(await createComponent(el.modelId));
     for (const id of [...this.elementObjects.keys()]) this.deleteElement(id);
     this.experiment.clear();
     this.select(null);
-    const exp = Experiment.fromPlsave(root);
     // 社区/引擎存档的元件 y 常为 0（Unity 元件局部坐标），本项目把元件摆在桌面
     // TABLE_Y 上；统一归一到桌面高度，避免元件陷进桌子里。
     for (const el of exp.elements) el.position.y = TABLE_Y;
     this.experiment = exp;
-    for (const el of exp.elements) await this.instantiate(el);
+    for (const [index, el] of exp.elements.entries()) await this.instantiate(el, groups[index]);
     this.syncWires();
     this.simulate(false);
     this.autosave();
