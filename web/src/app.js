@@ -252,7 +252,7 @@ export class App {
     const { camera, controls } = this.world;
     const offset = camera.position.clone().sub(controls.target);
     const sphere = new THREE.Spherical().setFromVector3(offset);
-    sphere.theta -= joy.x * 0.04;
+    sphere.theta += joy.x * 0.04;
     sphere.phi = clamp(sphere.phi + joy.y * 0.03, Math.PI * 0.14, Math.PI * 0.46);
     camera.position.copy(controls.target).add(offset.setFromSpherical(sphere));
     this.clampCamera();
@@ -1229,43 +1229,38 @@ export class App {
     const x = box.left + (point.x + 1) * box.width / 2;
     const y = box.top + (1 - point.y) * box.height / 2;
     this.ui.showComponentSummary(el, x, y);
-    const actions = this.ui.componentActions;
-    actions.innerHTML = "";
-    const action = (label, icon, run, aria = label) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.title = label;
-      button.setAttribute("aria-label", aria);
-      button.innerHTML = icon;
-      button.addEventListener("click", (event) => { event.stopPropagation(); run(); });
-      actions.appendChild(button);
-    };
     const locked = !!el.locked;
-    action(locked ? "解锁位置" : "固定位置", `<svg viewBox="0 0 24 24"><path d="M7 10V7a5 5 0 0 1 10 0m-11 7v-3h12v3l-2 2v5H8v-5z" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="14" r="1" fill="currentColor"/></svg>`, () => {
+    const lock = document.createElement("button");
+    lock.type = "button";
+    lock.className = `summary-lock${locked ? " is-locked" : ""}`;
+    lock.title = locked ? "解锁位置" : "固定位置";
+    lock.setAttribute("aria-label", lock.title);
+    lock.innerHTML = locked
+      ? `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M8 10V7a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="15" r="1.4" fill="currentColor"/></svg>`
+      : `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M8 10V7a4 4 0 0 1 7.3-2.3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="15" r="1.4" fill="currentColor"/></svg>`;
+    lock.addEventListener("click", (event) => {
+      event.stopPropagation();
       el.locked = !el.locked;
       this.showComponentSummary(el);
       this.ui.toast(el.locked ? "元件位置已固定" : "元件位置已解锁");
       this.autosave();
     });
-    action("翻转方向", `<svg viewBox="0 0 24 24"><path d="M4 4v6h6M20 20v-6h-6M5 18a8 8 0 0 0 13-2M19 6A8 8 0 0 0 6 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`, () => this.rotateBy(el.id, Math.PI));
-    if (/Switch|Logic Input/.test(el.modelId)) {
-      const isOn = Number(el.properties["开关"] ?? 0) !== 0;
-      action(isOn ? "关闭开关" : "闭合开关", `<svg viewBox="0 0 24 24"><path d="M3 12h5m8 0h5M8 12l6-6m2 6a2 2 0 1 1 4 0 2 2 0 0 1-4 0ZM4 12a2 2 0 1 1 4 0 2 2 0 0 1-4 0Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`, () => this.toggleInteractive(el.id));
-    } else if (el.modelId === "Battery Source") {
-      const ideal = Number(el.properties["内阻"] || 0) === 0;
-      action(ideal ? "切换非理想电源" : "切换理想电源", `<svg viewBox="0 0 24 24"><path d="M4 8h16v12H4zM8 8V5h8v3M12 12v4m-2-2h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>`, () => {
-        el.properties["内阻"] = ideal ? 0.5 : 0;
-        this.scheduleSimulate();
-        this.showComponentSummary(el);
-      });
-    } else if (["Simple Ammeter", "Simple Voltmeter"].includes(el.modelId)) {
-      const ideal = Number(el.properties["理想模式"]) === 1;
-      action(ideal ? "切换非理想电表" : "切换理想电表", `<svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zM6 15a6 6 0 0 1 12 0M12 15l3-5" fill="none" stroke="currentColor" stroke-width="2"/></svg>`, () => {
-        el.properties["理想模式"] = ideal ? 0 : 1;
-        this.scheduleSimulate();
-        this.showComponentSummary(el);
-      });
-    }
+    this.ui.componentSummary.appendChild(lock);
+
+    const actions = this.ui.componentActions;
+    actions.innerHTML = "";
+    const action = (label, icon, run, className = "") => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = className;
+      button.title = label;
+      button.setAttribute("aria-label", label);
+      button.innerHTML = icon;
+      button.addEventListener("click", (event) => { event.stopPropagation(); run(); });
+      actions.appendChild(button);
+    };
+    action("删除元件", `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 3v7m4-7v7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`, () => this.deleteElement(el.id), "component-action-delete");
+    action("展开详细菜单", `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M5 12h14M5 19h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="m16 16 3 3-3 3" transform="translate(0 -1)" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`, () => this.openComponentDetails(el.id), "component-action-details");
     actions.classList.remove("hidden");
     this.updateComponentOverlays();
   }
@@ -1280,8 +1275,8 @@ export class App {
     const x = rect.left + (projected.x + 1) * rect.width / 2;
     const y = rect.top + (1 - projected.y) * rect.height / 2;
     this.ui.positionComponentSummary(x, y);
-    this.ui.componentActions.style.left = `${Math.max(8, Math.min(x - 112, innerWidth - 240))}px`;
-    this.ui.componentActions.style.top = `${Math.max(8, Math.min(y + 50, innerHeight - 64))}px`;
+    this.ui.componentActions.style.left = `${Math.max(8, Math.min(x + 14, innerWidth - 112))}px`;
+    this.ui.componentActions.style.top = `${Math.max(8, Math.min(y - 56, innerHeight - 56))}px`;
   }
 
   openComponentDetails(id) {
