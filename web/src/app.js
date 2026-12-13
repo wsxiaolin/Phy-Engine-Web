@@ -1358,7 +1358,10 @@ export class App {
     this.ui.showInspector(
       el.label,
       rows,
-      null,
+      () => {
+        this.rotate(el.id);
+        this.showInspector(el);
+      },
       () => this.deleteElement(el.id),
       el.broken ? () => this.repair(el.id) : null, // Unity Button-Repair：仅烧毁时出现
     );
