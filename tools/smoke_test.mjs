@@ -4,6 +4,8 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { isSupported } from "../web/src/catalog.js";
+import { defaultProps } from "../web/src/state.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const wasmDir = process.env.WASM_DIR || join(here, "../build/wasm");
@@ -108,6 +110,10 @@ for (const [modelId, properties] of Object.entries({
   "N-MOSFET": { Kp: 0.001, lambda: 0, Vth: 1 },
   "P-MOSFET": { Kp: 0.001, lambda: 0, Vth: 1 },
 })) {
+  if (!isSupported(modelId)) throw new Error(`${modelId} is missing from the supported catalog`);
+  if (JSON.stringify(defaultProps(modelId)) !== JSON.stringify(properties)) {
+    throw new Error(`${modelId} has unexpected default properties`);
+  }
   const testElements = [
     { ModelID: "Battery Source", Identifier: "v", Properties: { "电压": 3 } },
     { ModelID: "Resistor", Identifier: "r", Properties: { "电阻": 1000 } },
