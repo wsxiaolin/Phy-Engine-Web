@@ -54,6 +54,7 @@ const SUPPORTED = new Set([
   "Comparator", "JK Flipflop", "T Flipflop", "Real-T Flipflop", "Multiplier",
   "D Flipflop", "Half Adder", "Full Adder", "Half Subtractor", "Full Subtractor",
   "Counter", "Random Generator", "Student Source", "Spark Gap",
+  "Transistor", "N-MOSFET", "P-MOSFET",
   "Simple Ammeter", "Simple Voltmeter", "Galvanometer", "Microammeter",
   "Electricity Meter", "Multimeter",
   "SPDT Switch", "DPDT Switch", "Slide Rheostat", "Analog Joystick",

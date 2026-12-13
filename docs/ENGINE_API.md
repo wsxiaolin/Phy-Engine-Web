@@ -107,11 +107,12 @@ s = pl_experiment_dump(exp)                    // 前端读 Statistics 驱动 UI
 | Counter | 0..3=q3..q0, 4=clk, 5=en（未连时 en 自动接 1） |
 | Random Generator | 0..3=q3..q0, 4=clk, 5=reset_n（未连时自动接 1） |
 
-### 4.4 待补（引擎模型已存在，adapter 未接——下一个 PR）
-- **8bit Input / 8bit Display**：引擎有 eight_bit_input.h/display.h（pins b7..b0）。
-  pe_sim.h L263 报 "should be expanded by adapter" 但展开代码缺失。
-  修法：build_from_ec 里加 1:1 pin_map[pl_id][i]→endpoint{e8, i}。
-  PL prefab 的 8 pin 序以 catalog.json pins 数组为准。
+### 4.4 新接入的元件（已实现 adapter 展开）
+
+8bit Input/Display、SPDT/DPDT Switch、Slide Rheostat、Analog Joystick、Student Source、
+Spark Gap 已在 `pe_sim.h::build_()` 中映射到引擎模型或等效电阻网络，并由
+`catalog.js SUPPORTED` 启用。八位元件按 catalog pin 序直连；开关、摇杆和滑变按
+Physics-Lab 的引脚布局展开。
 
 ### 4.5 2026-11-29 新增：引擎 eaeb072 别名映射（已实测定向启用）
 
@@ -126,15 +127,16 @@ C++ 引擎 `wsxiaolin/Phy-Engine` 的 `eaeb072` 增加了 49 条 Web ModelID 别
 | Incandescent Lamp / Fuse Component / Photoresistor / Resistance Box / Simple Instrument | RESISTOR | 电阻 |
 | Current Source | IDC | 电流 |
 
-### 4.6 引擎有别名但暂未启用（catalog 引脚数 ≠ 别名原语引脚数）
+### 4.6 其他引擎映射限制
 
-传感器、SPDT/DPDT/Spark Gap、Transistor/P/N-MOSFET、Operational Amplifier、
-Relay Component、Student Source、各类波形源、Tapped Transformer/Tesla Coil、
-Slide Rheostat、Resistance Law、Color LED、Solenoid 已在引擎侧别名到 1~2 引脚原语；
-其 catalog 引脚为 3~8，需要先在 `pe_sim.h::build_()` 做 pin-map 展开才能启用。
-Analog Joystick 无映射；555 Timer 引擎直接返回"requires macro expansion or Verilog module"。
-> 引擎 `PLAN.md` 规定了增量实现路径（先修 `.value_or`/Schmitt arity，再做模型与工厂 case），
-> 本次已完成第 0 步（编译修复），其余按该计划逐笔推进。
+`Transistor`、`N-MOSFET`、`P-MOSFET` 通过 3-pin 直连映射启用；默认器件参数位于
+`state.js`，并由 `tools/smoke_test.mjs` 实测 build/analyze。以下元件暂不启用，因为
+Physics-Lab 端子布局与当前引擎原语不匹配，简单直连会产生错误电路：传感器
+（3-pin 到 2-pin 电源）、Operational Amplifier（3-pin 到 4-pin）、Relay Component
+（5-pin 到 4-pin）、Tapped Transformer（5-pin 到 3-pin）、Tesla Coil（2-pin 到
+4-pin）、Solenoid（4-pin 到 2-pin）、Resistance Law（8-pin 到 2-pin）和 Color LED
+（4-pin 到 2-pin）。波形源虽是 2-pin 映射，但当前 Web 仿真固定使用 OP 模式，未接入
+瞬态/AC 仿真控制，故也不视为可用。555 Timer 仍需要宏展开或 Verilog 模块。
 
 ### 4.7 电表例外
 

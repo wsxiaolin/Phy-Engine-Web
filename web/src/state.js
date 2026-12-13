@@ -40,6 +40,9 @@ const DEFAULT_PROPS = {
   "Resistance Box": { 电阻: 100 },
   "Simple Instrument": { 电阻: 100 },
   "Current Source": { 电流: 0.01 },
+  "Transistor": { Is: 1e-14, N: 1, BetaF: 100, Temp: 27, Area: 1 },
+  "N-MOSFET": { Kp: 0.001, lambda: 0, Vth: 1 },
+  "P-MOSFET": { Kp: 0.001, lambda: 0, Vth: 1 },
 };
 
 export function defaultProps(modelId) {
