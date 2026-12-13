@@ -28,6 +28,21 @@ function buildArtefacts() {
   };
   return {
     name: "phy-build-artefacts",
+    buildStart() {
+      const binaries = [
+        [path.join(build, 'wasm/phy_engine.wasm'), Buffer.from([0, 97, 115, 109])],
+        [path.join(build, 'assets/room.glb'), Buffer.from('glTF')],
+        ...fs.readdirSync(path.join(build, 'assets/components'))
+          .filter(name => name.endsWith('.glb'))
+          .map(name => [path.join(build, 'assets/components', name), Buffer.from('glTF')]),
+      ];
+      for (const [file, magic] of binaries) {
+        const fd = fs.openSync(file, 'r');
+        const header = Buffer.alloc(4);
+        try { fs.readSync(fd, header, 0, 4, 0); } finally { fs.closeSync(fd); }
+        if (!header.equals(magic)) throw new Error(`Missing binary asset: ${file}. Initialize Git LFS and run git lfs pull.`);
+      }
+    },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const url = (req.url || "").split("?")[0];
