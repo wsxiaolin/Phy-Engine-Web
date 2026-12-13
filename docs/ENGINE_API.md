@@ -1,12 +1,12 @@
-# Phy-Engine 契约笔记（逆向自 dll_main.cpp / pe_sim.h / physicslab.h，2026-10-08 快照）
+# Phy-Engine 与 Unity 存档适配参考
 
-> 引擎版本：NetLogo-Mobile/Phy-Engine master（2026-10-07 克隆）。
-> 本文是前端与引擎集成的**权威速查**。改引擎时同步更新。
+> 本文记录对 C++ Phy-Engine C API、`pe_sim.h`/`physicslab.h` 及 Physics-Lab 2.0 存档契约的整理。它描述仓库当前集成方式的技术假设，不是对所有上游版本永久有效的 ABI 保证。
+>
+> 前端实际启用的 ModelID 以 [`web/src/catalog.js`](../web/src/catalog.js) 中的 `SUPPORTED` 集合为准；打包时实际使用的引擎以 `build/wasm/` 为准。修改 WASM、元件支持集或 adapter 后，应对照引擎源码和验证脚本复核本文。最后核对日期：2026-12-13。
 
 ## 1. WASM 导出面
 
-`src/dll_main.cpp` 共 93 个 `extern "C"` 函数，`tools/build_wasm.sh` 用 rg 自动提取
-全部导出（引擎加新 API 自动跟上）。分组：
+`tools/build_wasm.sh` parses `src/dll_main.cpp` and exports the C API symbols found in that checkout. The export set therefore follows the engine revision used for the build; do not rely on an old fixed symbol count. The API families are:
 
 - `pl_experiment_*`（实验管理）：create / destroy / load_from_string / load_from_file /
   save / dump / merge / add_circuit_element / connect / clear_wires / auto_layout /
@@ -23,30 +23,50 @@
 **调用协议**：字符串入参为 UTF-8 指针；返回 `char*` 的（如 dump）必须用
 `phy_engine_string_free` 释放。句柄类型都是 `void*`（js 侧存 number）。
 
-## 2. .plsave 加载/保存格式（Unity 兼容）
+## 2. `.plsave` 加载与保存格式
+
+前端当前生成 Unity 2.0 circuit envelope。实验数据存于 `Experiment`；`StatusSave` 和 `CameraSave` 是 JSON 字符串：
 
 ```jsonc
 {
-  "Type": 0,                     // 0=电路（3=天体，4=电磁，不做）
-  "CameraSave": "{...json 字符串}", // 含 VisionCenter/TargetRotation（pack_xyz 字符串）
-  "StatusSave": "{...json 字符串}"  // 下述
-}
-// StatusSave:
-{
-  "Elements": [                  // 数组或 map（两种都吃）
-    { "ModelID": "Resistor", "Identifier": "<33位随机串>",
-      "Label": "定值电阻", "Position": "x,y,z", "XYZ": "...",
-      "Properties": {...}, "Statistics": {...}, "IsBroken": false }
-  ],
-  "Wires": [ { "Source": "<Identifier>", "SourcePin": 0,
-               "Target": "<Identifier>", "TargetPin": 1, "ColorName": "黑色" } ]
+  "Type": 0,
+  "Experiment": {
+    "ID": null,
+    "Type": 0,
+    "Components": 1,
+    "Subject": null,
+    "StatusSave": "<JSON-encoded StatusSave object>",
+    "CameraSave": "<JSON-encoded CameraSave object>",
+    "Version": 2404
+  },
+  "Summary": { "Type": 0, "Tags": ["Type-0"], "...": "other envelope metadata" },
+  "Speed": 1,
+  "SpeedMinimum": 0.0002,
+  "SpeedMaximum": 2
 }
 ```
 
-- **Position pack_xyz**：`"x,y,z"` 字符串，精度由 `pl_experiment_set_xyz_precision` 控制
-- **element_xyz 网格**（unity 桌面格子）：`x_unit=0.16, y_unit=0.08, z_unit=0.1`，
-  大元件 y 再 +0.045（`element_xyz::to_native / to_element_xyz`）
-- 导线颜色名（parse_wire_color_name）：黑/蓝/红/绿/黄 → wire_color，默认蓝
+`StatusSave` 内容的关键字段：
+
+```jsonc
+{
+  "SimulationSpeed": 1,
+  "Elements": [{
+    "ModelID": "Resistor", "Identifier": "...", "Position": "x,y,z",
+    "Rotation": "0,0,0", "Properties": { "电阻": 100 },
+    "Statistics": {}, "IsBroken": false, "IsLocked": false
+  }],
+  "Wires": [{
+    "Source": "...", "SourcePin": 0,
+    "Target": "...", "TargetPin": 1, "ColorName": "蓝色导线"
+  }]
+}
+```
+
+- `Experiment.StatusSave` 与 `Experiment.CameraSave` 可在上游 API 表现为 JSON 字符串；当前 `web/src/state.js` 写出字符串，读取代码也接受兼容格式。
+- 存档位置采用 Unity 的网格坐标字符串。网格单位为 `x=0.16 m, y=0.08 m, z=0.1 m`；渲染世界坐标由前端转换。
+- 导线颜色名称使用黑、蓝、红、绿、黄五种 Unity 名称，缺省为蓝色。
+- 这份示例只列出本前端关心的字段，不代表 envelope 中只有这些键。保留未知的社区/版本元数据，以免破坏往返兼容。
 
 ## 3. 仿真流程（pl_pe_circuit_*）
 
@@ -89,7 +109,7 @@ s = pl_experiment_dump(exp)                    // 前端读 Statistics 驱动 UI
 | Logic Output | DIGITAL_OUTPUT | [i]（写回"状态"） |
 | Or/And/Nand/Nor/Xor/Xnor/Imp/Nimp Gate | 对应 | [ia,ib,o] |
 | Yes/No Gate | YES/NOT | [i,o] |
-| Schmitt Trigger | DIGITAL_SCHMITT? | [i,o] |
+| Schmitt Trigger | DIGITAL_SCHMITT_TRIGGER | [i,o] |
 | Comparator | COMPARATOR(19) | [A,B,o]（属性 Ll,Hl） |
 | JK Flipflop | DIGITAL_JKFF | [j,k,clk,q] |
 | T Flipflop | DIGITAL_TFF | [t,clk,q] |
@@ -107,40 +127,41 @@ s = pl_experiment_dump(exp)                    // 前端读 Statistics 驱动 UI
 | Counter | 0..3=q3..q0, 4=clk, 5=en（未连时 en 自动接 1） |
 | Random Generator | 0..3=q3..q0, 4=clk, 5=reset_n（未连时自动接 1） |
 
-### 4.4 待补（引擎模型已存在，adapter 未接——下一个 PR）
-- **8bit Input / 8bit Display**：引擎有 eight_bit_input.h/display.h（pins b7..b0）。
-  pe_sim.h L263 报 "should be expanded by adapter" 但展开代码缺失。
-  修法：build_from_ec 里加 1:1 pin_map[pl_id][i]→endpoint{e8, i}。
-  PL prefab 的 8 pin 序以 catalog.json pins 数组为准。
+### 4.4 当前不直接启用的模型
 
-### 4.5 2026-11-29 新增：引擎 eaeb072 别名映射（已实测定向启用）
+前端支持列表以 `web/src/catalog.js` 的 `SUPPORTED` 为准。Catalog 中存在一个元件只说明它可显示或放置，不代表当前 WASM adapter 能正确模拟它。
 
-C++ 引擎 `wsxiaolin/Phy-Engine` 的 `eaeb072` 增加了 49 条 Web ModelID 别名映射。
-本次重编译 WASM 后，下列 14 个 catalog 引脚数为 2 的元件已通过 Node 侧
-`load → build → analyze(OP/TR) → write_back` 实测，加入 `catalog.js SUPPORTED`：
+当前没有列入 `SUPPORTED` 的多脚器件，不应仅因 C++ 引擎存在单一 primitive 或 ModelID alias 就直接启用。它们可能需要按 Unity prefab 的真实 pin 数和顺序增加 pin map 或宏展开。启用前应至少验证 `load → build → analyze → write_back`，并核对每个 pin 的连接映射。
 
-| ModelID | 引擎元件 | 属性 |
+8bit Input / 8bit Display、555 Timer、传感器、多端开关、晶体管/运放、Tapped Transformer/Tesla Coil 等型号曾被列为待 adapter 扩展的候选。该名单来自旧引擎快照，仅用于提示需检查的区域，不能代替 `SUPPORTED` 和当前 C++ 源码检查。
+
+### 4.5 当前启用的两端 alias 元件
+
+以下 ModelID 在前端支持集中，并由 Phy-Engine alias 到基础器件。对应运行版本和属性语义仍应从 `build/wasm` 的上游源码复核。
+
+| ModelID | 引擎原语 | 当前前端属性来源 |
 |---|---|---|
-| Basic Diode / Light-Emitting Diode / Dual Light-Emitting Diode / Photodiode | PN_JUNCTION | 内置 9 参数 |
-| Buzzer / Electric Bell / Electric Fan / Musical Box | INDUCTOR | 电感 |
-| Incandescent Lamp / Fuse Component / Photoresistor / Resistance Box / Simple Instrument | RESISTOR | 电阻 |
-| Current Source | IDC | 电流 |
+| Basic Diode / Light-Emitting Diode / Dual Light-Emitting Diode / Photodiode | `PN_JUNCTION` | prefab/API 默认值；前端传递属性 |
+| Buzzer / Electric Bell / Electric Fan / Musical Box | `INDUCTOR` | `电感` |
+| Incandescent Lamp / Fuse Component / Photoresistor / Resistance Box / Simple Instrument | `RESISTOR` | `电阻` |
+| Current Source | `IDC` | `电流` |
 
-### 4.6 引擎有别名但暂未启用（catalog 引脚数 ≠ 别名原语引脚数）
+这些 alias 仅适用于实际引脚数、极性和属性映射已由 adapter 处理的两端器件。不能把多脚元件按其 alias 原语的两脚直接接入。
 
-传感器、SPDT/DPDT/Spark Gap、Transistor/P/N-MOSFET、Operational Amplifier、
-Relay Component、Student Source、各类波形源、Tapped Transformer/Tesla Coil、
-Slide Rheostat、Resistance Law、Color LED、Solenoid 已在引擎侧别名到 1~2 引脚原语；
-其 catalog 引脚为 3~8，需要先在 `pe_sim.h::build_()` 做 pin-map 展开才能启用。
-Analog Joystick 无映射；555 Timer 引擎直接返回"requires macro expansion or Verilog module"。
-> 引擎 `PLAN.md` 规定了增量实现路径（先修 `.value_or`/Schmitt arity，再做模型与工厂 case），
-> 本次已完成第 0 步（编译修复），其余按该计划逐笔推进。
+### 4.6 增加引擎映射后的验证原则
 
-### 4.7 电表例外
+一次性两端器件映射到单一原语，不代表具有相同物理行为。应核对属性、单位、默认值、极性、引脚数量、故障状态和 Unity `BuildElements()` 中的内部子网络。多脚元件必须显式描述 PL pin 到引擎 pin 的映射；顺序不一致时加 adapter 映射，不要用字符串别名掩盖拓扑差异。
 
-Simple Ammeter/Voltmeter/Multimeter/Galvanometer/Microammeter/Electricity Meter
-继续走前端 `meters.js` 的 Resistor 子网络展开；引擎侧别名需要 `电阻` 属性，
-前端不直接下发，故不计入新增启用集合。
+对新增支持的每个 ModelID：
+
+1. 从当前 `build/wasm/` 对应的 Phy-Engine 版本确认 primitive 与属性语义。
+2. 从 Unity prefab/C# 确认 pin 数、pin 顺序和属性键。
+3. 运行模型级加载/构建/分析/写回检查，并检查结果统计。
+4. 更新 `catalog.js` 支持集、测试夹具和本文的映射表。
+
+### 4.7 前端展开的电表
+
+Simple Ammeter、Simple Voltmeter、Multimeter、Galvanometer、Microammeter、Electricity Meter 由 `web/src/meters.js` 展开成电阻子网络。它们不是 C++ 引擎中的原生 meter 模型。修改展开方式时需同时核对 Unity 对应组件的 `BuildElements()` 与量程/读数计算。
 
 ## 5. 芯片 pin 视觉布局公式（Unity ChipComponent.OnPoolCreating）
 

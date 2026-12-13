@@ -1,73 +1,94 @@
-# phy-engine-web — 物实电路引擎 Web/WASM 版
+# Phy-Engine Web
 
-> 目标：把组织下的新 C++ 电路引擎 **Phy-Engine** 编译为 **WASM**，配 Three.js 前端，
-> 视觉与使用体验对齐 Unity 版 Physics-Lab（`NetLogo-Mobile/Physics-Lab` 2.0 分支，
-> 不含社区功能）。**sin 对性能敏感。**
+A browser based circuit editor for Physics Lab. It uses Three.js for the scene and the C++ Phy-Engine WebAssembly build for circuit analysis. The editor can also run as a standalone page or as an embedded editor hosted by the Physics Lab portal.
 
-**2026-11-29 引擎更新**：`build/wasm/` 已从 `wsxiaolin/Phy-Engine` HEAD（`9d03d61` +
-阶段 0 编译修复）重建，纳入 `eaeb072` 的 49 条 Web ModelID 别名映射；新 WASM 1.96 MB。
-前端据此启用 14 个新增可仿真元件（详见 `docs/ENGINE_API.md` §4.5）。
-`node tools/smoke_test.mjs` 与 `node tools/verify_plsave.mjs` 全数通过。
+This repository contains the web application, model assets, the checked-in WASM build, and the scripts used to extract Unity assets and verify engine behavior. It does not contain the C++ engine source or the Unity project. See [the engine contract](docs/ENGINE_API.md) for the current adapter assumptions.
 
-**状态：代码线收官（2026-10-31 复验）。资产管线 100% 可用（87 元件 GLB + 目录 +
-房间）；WASM 引擎 1.94MB，load→build→analyze→write_back 冒烟全通；前端已完成
-（Three.js 场景 / 87 元件 / 连线路由 / 仿真闭环 / 电表 / 移动端触控 / `.plsave`
-双向兼容），建模对照全部 PASS。整体完成度约 90%，剩余项依赖 sin 输入，详见
-`docs/HANDOVER-WEB.md` §0 与 `docs/PLAN.md`。**
+## Quick start
 
-## 目录结构
+Requirements: Node.js 24, npm, Git LFS, and a modern browser with WebAssembly and WebGL support.
 
-```
-phy-engine-web/
-├── tools/                    # 资产提取与构建管线（Python/Bash，可直接跑）
-│   ├── fbx_binary.py         # 二进制 FBX 7.x 解析器（自研，无依赖）
-│   ├── unity_yaml.py         # Unity YAML/prefab/mat 解析 + GUID 映射
-│   ├── extract_components.py # 87 个元件 prefab → GLB + catalog.json
-│   ├── extract_room.py       # 房间/桌子 房间.FBX → room.glb
-│   ├── extract_scene.py      # 灯光/相机粗提取（参考用）
-│   ├── build_wasm.sh         # Phy-Engine → WASM（自动导出全部 C API）
-│   └── materialize_lfs.py    # Unity 仓库 LFS 指针批量物化（clone 后必跑）
-├── build/assets/             # 提取产物（git LFS）
-│   ├── catalog.json          # 元件目录：ModelID/中文名/分类/pin/Glb 路径
-│   ├── components/*.glb      # 87 个元件模型（含贴图，自包含）
-│   └── room.glb              # 房间+桌子（9 模型含贴图）
-├── build/wasm/               # phy_engine.js + .wasm（构建产物）
-├── repo/                     # Phy-Engine 克隆（.gitignore，不入库）
-├── unity/                    # Physics-Lab Unity 克隆（.gitignore，不入库）
-├── web/                      # 前端（Vite + Three.js，已完工；src/ 源码，dist/ 构建产物）
-└── docs/                     # 交接文档 / 计划书 / 引擎契约
+```sh
+git lfs install
+git lfs pull
+cd web
+npm ci
+npm run dev
 ```
 
-## 快速开始
+Vite prints the local URL, usually `http://localhost:5173`. The dev server reads `build/assets` and `build/wasm` directly. The catalogue and required binaries must be present, so run `git lfs pull` after cloning.
 
-```bash
-# 0. 克隆后先装 LFS 并物化资产（GLB / wasm 都是 LFS 指针）
-git lfs install && git lfs pull
+Build and preview the production site:
 
-# 1. 引擎冒烟（约 1 秒）
+```sh
+cd web
+npm run build
+npm run preview
+```
+
+The build writes the standalone editor and the embed entry to `web/dist/`, and copies `build/assets` and `build/wasm` into that directory. Use `web/dist/` as the static hosting root. GitHub Pages deployment is configured in [pages.yml](.github/workflows/pages.yml) for pushes to `main`.
+
+## What is included
+
+- 3D circuit editing with component placement, rotation, properties, wires, charts, and simulation controls.
+- Unity compatible `.plsave` import and export.
+- Engine backed simulation for the models listed as supported in `web/src/catalog.js`. Other catalog models may be available for placement while remaining non-simulatable.
+- Local experiment storage when standalone. Community browsing uses the Vite `/community-api` proxy in development/preview; a static production host must provide an equivalent same-origin reverse proxy. In a portal iframe, community requests are delegated to the parent.
+- A portal embed entry at `web/embed.html`. The bridge is enabled when the page is loaded with `?portal=1` inside a same-origin iframe.
+
+The project implements the circuit editor only. It does not implement the Physics Lab celestial or electromagnetism modes.
+
+## Checks
+
+The repository CI builds the app, runs the embed bridge tests, and checks the WASM and `.plsave` round trip:
+
+```sh
+npm ci --prefix web
+npm run build --prefix web
+node --test tools/embed_bridge.test.mjs
 node tools/smoke_test.mjs
-
-# 2. 前端开发预览
-cd web && npm ci && npm run dev
-
-# 3. 生产构建（产物 web/dist，含 assets/ 与 wasm/ 拷贝）
-cd web && npm run build
+node tools/verify_plsave.mjs
 ```
 
-资产重提取与 WASM 重建仅在改动 Unity 素材或引擎时需要：
+Browser interaction checks are in `tools/verify_*.mjs`. They require a Chromium executable and the `playwright` package to be available in the environment; set `CHROMIUM_PATH` and `UI_URL` as needed. They are not part of the current CI workflow.
 
-```bash
-# 资产重提取（约 1 分钟，需 PyYAML）
-pip install pyyaml && python3 tools/extract_components.py && python3 tools/extract_room.py
+## WASM and Unity asset maintenance
 
-# WASM 构建（需 emsdk 4.0.22，见 docs/HANDOVER.md 环境节）
-EM_CONFIG=<emsdk>/upstream/emscripten/.emscripten EMXX=<emsdk>/upstream/emscripten/em++ \
-  bash tools/build_wasm.sh
+Normal frontend work uses the checked-in WASM and assets. Rebuild them only when changing the C++ Phy-Engine or the Unity source assets.
+
+To rebuild the engine, clone `NetLogo-Mobile/Phy-Engine` into `repo/`, install Emscripten SDK 4.0.22 and `ripgrep`, then run:
+
+```sh
+EM_CONFIG=/path/to/emsdk/upstream/emscripten/.emscripten \
+EMXX=/path/to/emsdk/upstream/emscripten/em++ \
+  ./tools/build_wasm.sh
 ```
 
-## 引擎契约速览（详见 docs/ENGINE_API.md）
+The script writes `build/wasm/phy_engine.js` and `build/wasm/phy_engine.wasm`. The checked-in `build/wasm` artifacts are the runtime used by the frontend.
 
-- `pl_experiment_load_from_string(.plsave JSON)` → 实验 handle（**原生兼容 Unity 存档**）
-- `pl_pe_circuit_build → set_analyze_type/tr → analyze → write_back_to_pl` 
-- 写回：元件 `Statistics.电压/电流/功率`，Logic Output `Properties.状态`
-- 元件坐标系：`x_unit=0.16, y_unit=0.08, z_unit=0.1`（element_xyz 网格）
+Asset extraction reads a local Physics-Lab 2.0 checkout in `unity/`. From the repository root, clone it and materialize its LFS files, then install Python and PyYAML and run the relevant extractor:
+
+```sh
+git clone --filter=blob:none --single-branch --branch 2.0 \
+  https://github.com/NetLogo-Mobile/Physics-Lab.git unity
+cd unity && git lfs pull && cd ..
+python3 -m pip install pyyaml
+python3 tools/extract_components.py
+python3 tools/extract_room.py
+```
+
+Review the generated catalogue and GLB files before committing asset changes. See [HANDOVER.md](docs/HANDOVER.md) for the extraction and coordinate-system notes.
+
+## Portal embedding
+
+The editor uses a small `postMessage` protocol defined in `web/src/embed-bridge.js`. A same-origin host loads `embed.html?portal=1` relative to the editor deployment path, waits for `editor:ready`, then sends serialized circuit documents using `editor:load`. It can request a current document with `editor:snapshot`. Requests and responses carry the channel `plweb2:phy-engine-web:v1` and an id. The bridge checks both the parent window and origin before handling messages. Community API calls are forwarded to the parent while embedded.
+
+The portal shell is maintained in the separate `plweb2` repository. This repository provides the iframe editor entry and bridge; it does not include or publish the portal shell.
+
+## Documentation map
+
+- [ENGINE_API.md](docs/ENGINE_API.md): `.plsave`, C API and ModelID adapter reference.
+- [HANDOVER-WEB.md](docs/HANDOVER-WEB.md): current development, build, and integration notes.
+- [EMBED.md](docs/EMBED.md): iframe setup and `postMessage` protocol.
+- [HANDOVER.md](docs/HANDOVER.md): Unity 资产提取、坐标和模型解析注意事项。
+- [PLAN.md](docs/PLAN.md): 产品范围、当前功能状态和维护优先级。
