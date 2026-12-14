@@ -123,7 +123,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--unity-root', default=UNITY_ROOT)
     parser.add_argument('--catalog', default=CAT)
-    parser.add_argument('--model', action='append', help='ModelID to update (repeatable; default: all)')
+    parser.add_argument('--model', action='append', required=True,
+                        help='ModelID to update (repeatable; only selected entries change)')
     parser.add_argument('--check', action='store_true', help='Check without writing')
     args = parser.parse_args()
     if not os.path.isdir(os.path.join(args.unity_root, 'Assets/Resources/Experiments')):
