@@ -14,6 +14,8 @@ const DEFAULT_PROPS = {
   "Basic Capacitor": { 电容: 0.001 },
   "Basic Inductor": { 电感: 0.001 },
   "Battery Source": { 电压: 3 },
+  "Student Source": { 电压: 3 },
+  "Spark Gap": { 开关: 0 },
   "Multimeter": { 状态: 0 },
   "Simple Switch": { 开关: 0 },
   "Push Switch": { 开关: 0 },
@@ -21,6 +23,12 @@ const DEFAULT_PROPS = {
   "Transformer": { 输入电压: 10, 输出电压: 5 },
   "Mutual Inductor": { 电感1: 0.001, 电感2: 0.001, 耦合系数: 0.5 },
   "Logic Input": { 开关: 0 },
+  "SPDT Switch": { 开关: 0 },
+  "DPDT Switch": { 开关: 0 },
+  "8bit Input": { 十进制: 0 },
+  "Slide Rheostat": { 额定电阻: 10000, 滑块位置: 0.5 },
+  "Analog Joystick": { 额定电阻: 10000 },
+  "Schmitt Trigger": { 负向阈值: 1.6666666667, 正向阈值: 3.3333333333, 工作模式: 0, 低电准位: 0, 高电准位: 5 },
   "Comparator": { Hl: 2, Ll: 1 },
   "Buzzer": { 电感: 0.001 },
   "Electric Bell": { 电感: 0.001 },
@@ -32,6 +40,9 @@ const DEFAULT_PROPS = {
   "Resistance Box": { 电阻: 100 },
   "Simple Instrument": { 电阻: 100 },
   "Current Source": { 电流: 0.01 },
+  "Transistor": { Is: 1e-14, N: 1, BetaF: 100, Temp: 27, Area: 1 },
+  "N-MOSFET": { Kp: 0.001, lambda: 0, Vth: 1 },
+  "P-MOSFET": { Kp: 0.001, lambda: 0, Vth: 1 },
 };
 
 export function defaultProps(modelId) {

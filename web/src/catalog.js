@@ -3,6 +3,9 @@
 let _catalog = null;
 let _chips = null;
 
+// Pin data is generated into build/assets/catalog.json from Unity prefabs by tools/extract_components.py.
+// This module loads that catalogue and owns the frontend model support list.
+
 export async function loadCatalog() {
   if (_catalog) return _catalog;
   const [cat, chips] = await Promise.all([
@@ -53,13 +56,14 @@ const SUPPORTED = new Set([
   "Imp Gate", "Nimp Gate", "Yes Gate", "No Gate", "Schmitt Trigger",
   "Comparator", "JK Flipflop", "T Flipflop", "Real-T Flipflop", "Multiplier",
   "D Flipflop", "Half Adder", "Full Adder", "Half Subtractor", "Full Subtractor",
-  "Counter", "Random Generator",
+  "Counter", "Random Generator", "Student Source", "Spark Gap",
+  "Transistor", "N-MOSFET", "P-MOSFET",
   "Simple Ammeter", "Simple Voltmeter", "Galvanometer", "Microammeter",
   "Electricity Meter", "Multimeter",
+  "SPDT Switch", "DPDT Switch", "Slide Rheostat", "Analog Joystick",
 
-  // 2026-11-29: engine side eaeb072 的 49 条新映射中，catalog 引脚数为 2 且已通过
-  // PL API build/analyze/write_back 实测的元件。多引脚元件（传感器/开关/变压器等）
-  // 仍被引擎别名到 2 引脚原语，需先做 pin-map 展开才能启用。
+  // 2026-11-29: Engine eaeb072 的 49 条别名中，经 PhysicsLab build/analyze/write_back
+  // 验证的二引脚元件。其余需引擎侧增加多引脚映射或显式电阻网络展开。
   "Basic Diode", "Light-Emitting Diode", "Dual Light-Emitting Diode", "Photodiode",
   "Buzzer", "Electric Bell", "Electric Fan", "Musical Box", "Incandescent Lamp",
   "Fuse Component", "Photoresistor", "Resistance Box", "Simple Instrument", "Current Source",

@@ -4,6 +4,8 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { isSupported } from "../web/src/catalog.js";
+import { defaultProps } from "../web/src/state.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const wasmDir = process.env.WASM_DIR || join(here, "../build/wasm");
@@ -102,4 +104,51 @@ if (Math.abs(vR - VBAT) > 1e-6) { console.log("FAIL: resistor voltage != VBAT");
 
 M._pl_pe_circuit_destroy(circ);
 M._pl_experiment_destroy(ex);
+
+for (const [modelId, properties] of Object.entries({
+  Transistor: { Is: 1e-14, N: 1, BetaF: 100, Temp: 27, Area: 1 },
+  "N-MOSFET": { Kp: 0.001, lambda: 0, Vth: 1 },
+  "P-MOSFET": { Kp: 0.001, lambda: 0, Vth: 1 },
+})) {
+  if (!isSupported(modelId)) throw new Error(`${modelId} is missing from the supported catalog`);
+  if (JSON.stringify(defaultProps(modelId)) !== JSON.stringify(properties)) {
+    throw new Error(`${modelId} has unexpected default properties`);
+  }
+  const testElements = [
+    { ModelID: "Battery Source", Identifier: "v", Properties: { "电压": 3 } },
+    { ModelID: "Resistor", Identifier: "r", Properties: { "电阻": 1000 } },
+    { ModelID: modelId, Identifier: "x", Properties: properties },
+    { ModelID: "Ground Component", Identifier: "g", Properties: {} },
+  ];
+  const testWires = [
+    { Source: "v", SourcePin: 0, Target: "x", TargetPin: 0 },
+    { Source: "x", SourcePin: 1, Target: "r", TargetPin: 0 },
+    { Source: "r", SourcePin: 1, Target: "g", TargetPin: 0 },
+    { Source: "g", SourcePin: 0, Target: "v", TargetPin: 1 },
+    { Source: "x", SourcePin: 2, Target: "g", TargetPin: 0 },
+  ];
+  const testSav = JSON.stringify({ Type: 0, CameraSave: "", StatusSave: JSON.stringify({ Elements: testElements, Wires: testWires }) });
+  const testPtr = allocStr(testSav);
+  const testEx = M._pl_experiment_load_from_string(testPtr, enc.encode(testSav).length);
+  M._free(testPtr);
+  if (!testEx) throw new Error(`${modelId} load failed: ${err()}`);
+  const testCircuit = M._pl_pe_circuit_build(testEx);
+  if (!testCircuit) {
+    const message = err();
+    M._pl_experiment_destroy(testEx);
+    throw new Error(`${modelId} build failed: ${message}`);
+  }
+  const setType = M._pl_pe_circuit_set_analyze_type(testCircuit, 0);
+  const analyzed = setType === 0 && M._pl_pe_circuit_analyze(testCircuit) === 0;
+  if (!analyzed) {
+    const message = err();
+    M._pl_pe_circuit_destroy(testCircuit);
+    M._pl_experiment_destroy(testEx);
+    throw new Error(`${modelId} analyze failed: ${message}`);
+  }
+  M._pl_pe_circuit_destroy(testCircuit);
+  M._pl_experiment_destroy(testEx);
+  console.log(`${modelId}: build/analyze OK`);
+}
+
 console.log("SMOKE OK");

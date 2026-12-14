@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { initScene, loadRoom, TABLE_Y, tablePlane } from "./scene.js";
 import { createComponent, pinWorld, setPinsVisible, highlightPin, thumbnail } from "./components.js";
 import { WireSystem } from "./wires.js";
-import { UI } from "./ui.js";
+import { UI, formatDisplayByte } from "./ui.js";
 import { Experiment, defaultProps } from "./state.js";
 import { initEngine, Engine } from "./engine.js";
 import { byId, isSupported, WIRE_COLORS } from "./catalog.js";
@@ -23,7 +23,7 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const PROP_UNIT = {
   电压: "V", 输出电压: "V", 输入电压: "V", 电流: "A", 电流1: "A", 电流2: "A",
   电阻: "Ω", 内阻: "Ω", 电容: "F", 电感: "H", 电感1: "H", 电感2: "H",
-  功率: "W", 最大功率: "W", 频率: "Hz", 耦合系数: "", 占空比: "", 开关: "", 状态: "",
+  功率: "W", 最大功率: "W", 频率: "Hz", 额定电阻: "Ω", 耦合系数: "", 占空比: "", 开关: "", 状态: "",
 };
 const PROP_RANGE = {
   电压: { min: 0.5, max: 10, step: 0.1 },
@@ -31,18 +31,45 @@ const PROP_RANGE = {
   输入电压: { min: 0.5, max: 20, step: 0.1 },
   电流: { min: 0, max: 5, step: 0.01 },
   电阻: { min: 0, max: 1000, step: 1 },
+  额定电阻: { min: 1, max: 100000, step: 1 },
   内阻: { min: 0, max: 10, step: 0.1 },
   电容: { min: 0, max: 1, step: 0.001 },
   电感: { min: 0, max: 1, step: 0.001 },
 };
-function propRange(key, cur) {
-  if (PROP_RANGE[key]) return PROP_RANGE[key];
+function propRange(key, cur, modelId) {
   const v = Number(cur) || 0;
+  if (modelId === "Transistor" && key === "Is") {
+    return {
+      min: v > 0 ? Math.min(v / 100, 1e-20) : 1e-20,
+      max: Math.max(v * 100, 1e-8),
+      keyboardOnly: true,
+    };
+  }
+  if (["N-MOSFET", "P-MOSFET"].includes(modelId) && key === "Kp") {
+    return {
+      min: v > 0 ? Math.min(v / 100, 1e-9) : 1e-9,
+      max: Math.max(v * 100, 0.1),
+      keyboardOnly: true,
+    };
+  }
+  if (key === "开关" && ["SPDT Switch", "DPDT Switch"].includes(modelId)) {
+    return { min: 0, max: 2, step: 1 };
+  }
+  if (key === "十进制" && modelId === "8bit Input") {
+    return { min: 0, max: 255, step: 1 };
+  }
+  if (key === "滑块位置" && modelId === "Slide Rheostat") {
+    return { min: 0, max: 1, step: 0.01 };
+  }
+  if (PROP_RANGE[key]) return PROP_RANGE[key];
   return { min: 0, max: Math.max(v * 4, 10), step: v < 1 ? 0.01 : 0.1 };
 }
-function fmtVal(v, unit) {
+function fmtVal(v, unit, modelId, key) {
   const n = Number(v);
   if (!Number.isFinite(n)) return String(v);
+  const precisionSensitive = (modelId === "Transistor" && key === "Is")
+    || (["N-MOSFET", "P-MOSFET"].includes(modelId) && key === "Kp");
+  if (precisionSensitive) return unit ? `${String(n)} ${unit}` : String(n);
   const a = Math.abs(n);
   const s = String(Number(n.toFixed(a >= 100 ? 0 : a >= 10 ? 1 : 2)));
   return unit ? `${s} ${unit}` : s;
@@ -1208,12 +1235,15 @@ export class App {
   toggleInteractive(id) {
     const el = this.experiment.getElement(id);
     if (!el) return false;
-    if (/Switch|Logic Input/.test(el.modelId)) {
+    if (/Switch|Logic Input|Spark Gap/.test(el.modelId)) {
       const cur = Number(el.properties["开关"] ?? 0);
-      el.properties["开关"] = cur ? 0 : 1;
+      const multiPosition = ["SPDT Switch", "DPDT Switch"].includes(el.modelId);
+      el.properties["开关"] = multiPosition ? (Math.floor(cur) + 1) % 3 : cur ? 0 : 1;
       this.syncPole(el);
       this.syncLED(el);
-      this.ui.toast(`${el.label}：${el.properties["开关"] ? "闭合" : "断开"}`);
+      const state = el.properties["开关"];
+      const position = ["断开", "COM-NO", "COM-NC"][state];
+      this.ui.toast(`${el.label}：${multiPosition ? position : state ? "闭合" : "断开"}`);
       this.scheduleSimulate();
       if (this.ui.isSummaryOpen(id)) this.showComponentSummary(el);
       else this.showInspector(el);
@@ -1314,10 +1344,29 @@ export class App {
         onChart: () => this.ui.chart.open(el, key, unit) });
     }
     if ("状态" in st) rows.push({ type: "stat", label: "输出状态", value: st["状态"] ? "H" : "L" });
+    if (el.modelId === "8bit Display") {
+      const display = formatDisplayByte(st);
+      rows.push({ type: "stat", label: "十进制显示值", value: display.decimal });
+      rows.push({ type: "stat", label: "二进制显示值", value: display.binary });
+    }
 
     // 电学性质：可点击编辑的参数（点击弹出数值选择对话框，对照客户端）
     const propRows = [];
     for (const [k, v] of Object.entries(el.properties)) {
+      if (["SPDT Switch", "DPDT Switch"].includes(el.modelId) && k === "开关") {
+        propRows.push({
+          label: "开关位置",
+          value: Math.max(0, Math.min(2, Math.floor(Number(v) || 0))),
+          type: "select",
+          options: [[0, "断开"], [1, "COM-NO"], [2, "COM-NC"]],
+          onChange: (val) => {
+            el.properties[k] = Number(val);
+            this.syncPole(el);
+            this.scheduleSimulate();
+          },
+        });
+        continue;
+      }
       if (el.modelId === "Multimeter" && k === "状态") {
         propRows.push({
           label: "档位",
@@ -1334,7 +1383,7 @@ export class App {
       const unit = PROP_UNIT[k] || "";
       propRows.push({
         label: el.modelId === "Battery Source" && k === "电压" ? "输出电压" : k,
-        value: fmtVal(v, unit),
+        value: fmtVal(v, unit, el.modelId, k),
         type: "value",
         editable: true,
         onClick: () => this.openValueDialog(el, k),
@@ -1371,7 +1420,7 @@ export class App {
   openValueDialog(el, key) {
     const unit = PROP_UNIT[key] || "";
     const cur = Number(el.properties[key]) || 0;
-    const range = propRange(key, cur);
+    const range = propRange(key, cur, el.modelId);
     const min = range.min;
     const max = Math.max(range.max, cur);
     const step = range.step;
@@ -1391,6 +1440,7 @@ export class App {
       min,
       max,
       step,
+      keyboardOnly: !!range.keyboardOnly,
       onChange: apply,
     });
   }
@@ -1648,7 +1698,7 @@ export class App {
     // 用户自己放了接地的则不注入。
     const hasUserGround = sub.elements.some((e) => e.modelId === "Ground Component");
     if (!hasUserGround) {
-      const bat = sub.elements.find((e) => e.modelId === "Battery Source");
+      const bat = sub.elements.find((e) => ["Battery Source", "Student Source"].includes(e.modelId));
       const host = bat || sub.elements[0];
       const hostPin = bat ? 1 : 0;
       const g = {

@@ -133,7 +133,7 @@ s = pl_experiment_dump(exp)                    // 前端读 Statistics 驱动 UI
 
 当前没有列入 `SUPPORTED` 的多脚器件，不应仅因 C++ 引擎存在单一 primitive 或 ModelID alias 就直接启用。它们可能需要按 Unity prefab 的真实 pin 数和顺序增加 pin map 或宏展开。启用前应至少验证 `load → build → analyze → write_back`，并核对每个 pin 的连接映射。
 
-8bit Input / 8bit Display、555 Timer、传感器、多端开关、晶体管/运放、Tapped Transformer/Tesla Coil 等型号曾被列为待 adapter 扩展的候选。该名单来自旧引擎快照，仅用于提示需检查的区域，不能代替 `SUPPORTED` 和当前 C++ 源码检查。
+8bit Input / 8bit Display 的前端显示和属性入口可继续开发，但当前仓库随附的 WASM 尚未包含对应的 adapter 展开。它们因此不在 `SUPPORTED` 中；后续完成并验证输入同步、采样和写回后再启用。555 Timer、传感器、多端开关、运放、Tapped Transformer/Tesla Coil 等型号仍需各自的 adapter 工作。
 
 ### 4.5 当前启用的两端 alias 元件
 
@@ -149,6 +149,15 @@ s = pl_experiment_dump(exp)                    // 前端读 Statistics 驱动 UI
 这些 alias 仅适用于实际引脚数、极性和属性映射已由 adapter 处理的两端器件。不能把多脚元件按其 alias 原语的两脚直接接入。
 
 ### 4.6 增加引擎映射后的验证原则
+
+`Transistor`、`N-MOSFET`、`P-MOSFET` 通过 3-pin 直连映射启用；默认器件参数位于
+`web/src/state.js`，并由 `tools/smoke_test.mjs` 实测 build/analyze。以下元件暂不启用，因为
+Physics-Lab 端子布局与当前引擎原语不匹配，简单直连会产生错误电路：传感器
+（3-pin 到 2-pin 电源）、Operational Amplifier（3-pin 到 4-pin）、Relay Component
+（5-pin 到 4-pin）、Tapped Transformer（5-pin 到 3-pin）、Tesla Coil（2-pin 到
+4-pin）、Solenoid（4-pin 到 2-pin）、Resistance Law（8-pin 到 2-pin）和 Color LED
+（4-pin 到 2-pin）。波形源虽是 2-pin 映射，但当前 Web 仿真固定使用 OP 模式，未接入
+瞬态/AC 仿真控制，故也不视为可用。555 Timer 仍需要宏展开或 Verilog 模块。
 
 一次性两端器件映射到单一原语，不代表具有相同物理行为。应核对属性、单位、默认值、极性、引脚数量、故障状态和 Unity `BuildElements()` 中的内部子网络。多脚元件必须显式描述 PL pin 到引擎 pin 的映射；顺序不一致时加 adapter 映射，不要用字符串别名掩盖拓扑差异。
 
@@ -185,5 +194,5 @@ inputs : i ∈ [Outputs, N)   x=+0.065, y=0.02, z=lerp(-0.07,+0.07, (i-Outputs)/
 - 引擎/Unity：LH，Y 上。three.js：RH，Y 上。统一 MIRROR_X 换轴
   （顶点 (−x,y,z)、四元数 (x,−y,−z,w)、翻转绕序）——GLB 已做好
 - FBX 单位 cm（UnitScaleFactor=1）→ ×0.01 成米——GLB 已做好
-- pin 世界位置 = GLB 节点矩阵（prefab 局部 TRS 已烘进 GLB node matrix）
+- pin 端点按 Unity prefab 的 `Pins` 数组顺序提取。显式 `WirePosition` 存在时取其变换原点，否则按 `CircuitComponent.OnPoolCreating` 对 `BoxCollider.center` 调用完整链 `TransformPoint`，最后 mirror-X。提取器与 `tools/fix_pins.py` 共用此计算。
 - 桌面网格（element_xyz）：x 0.16 / y 0.08 / z 0.1 米每格
