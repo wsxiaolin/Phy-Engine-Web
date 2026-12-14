@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "engine": {
+    "repository": "wsxiaolin/Phy-Engine",
+    "sha": "e52b7bbb4eff0bce077ff81161779314792699b8"
+  },
+  "emsdk": {
+    "version": "4.0.22",
+    "sha": "15915cad554b707837024dc2758b6a1c5b94b036"
+  }
+}
