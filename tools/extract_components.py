@@ -13,6 +13,7 @@ from unity_yaml import (UnityAssets, parse_prefab, scene_tree, parse_material,
                         UNITY_ROOT, load_yaml_docs, safe_name, fbx_meta_mesh_names)
 from fbx_binary import parse as fbx_parse, mesh_data, p70, p70v3
 import unity_mesh_asset
+from fix_pins import pin_position
 
 OUT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'build', 'assets'))
 MIRROR_X = True
@@ -807,17 +808,10 @@ def extract_component(prefab_path, ua, fbx_cache, out_dir):
         if not mb: continue
         go_id = mb.get('m_GameObject', {}).get('fileID')
         go = pf['gameobjects'].get(go_id, {})
-        # find pin transform: search transforms whose m_GameObject == go_id
-        pin_tr = None
-        for fid, tr in pf['transforms'].items():
-            if tr.get('m_GameObject', {}).get('fileID') == go_id:
-                pin_tr = tr; break
-        if pin_tr is None: continue
-        # world position: compose up to root (root is at origin)
-        pos = _world_pos(pf, pin_tr)
+        # Share the exact Unity wire endpoint with the catalog-only fixup tool.
         pins.append({
             'name': safe_name(go.get('m_Name', '')),
-            'position': conv_pos(pos, 1.0),
+            'position': pin_position(pf, mb, mirror=MIRROR_X),
             'isPositive': bool(mb.get('IsPositive', 0)),
         })
     # root local rotation/position from CircuitComponent root transform (usually identity)

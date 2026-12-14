@@ -2,6 +2,14 @@ import { categories, itemsIn, isSupported, WIRE_COLORS } from "./catalog.js";
 import { thumbnail } from "./components.js";
 import { StatisticsChart } from "./chart.js";
 
+export function formatDisplayByte(statistics = {}) {
+  const value = Number(statistics["十进制"]) || 0;
+  return {
+    decimal: String(value),
+    binary: value.toString(2).padStart(8, "0"),
+  };
+}
+
 export class UI {
   constructor() {
     this.palette = document.getElementById("palette");
@@ -76,12 +84,27 @@ export class UI {
     dlg.querySelectorAll(".vdlg-tab").forEach((t) => {
       t.addEventListener("click", () => this.setValueDialogMode(t.dataset.mode));
     });
+    const commitKeyboardValue = () => {
+      const cfg = this._vdialogCfg;
+      if (!cfg?.keyboardOnly) return;
+      const value = Number(this.vdlgInput.value);
+      const valid = this.vdlgInput.value.trim() !== "" && Number.isFinite(value) && value >= cfg.min && value <= cfg.max;
+      this.vdlgInput.setAttribute("aria-invalid", String(!valid));
+      if (!valid) return;
+      cfg.value = value;
+      this.updateValueSlider(value);
+      if (!Object.is(value, cfg.lastAppliedValue)) {
+        cfg.lastAppliedValue = value;
+        cfg.onChange?.(value);
+      }
+    };
     this.vdlgRange?.addEventListener("input", () => {
       const cfg = this._vdialogCfg;
       const ratio = Number(this.vdlgRange.value) / 1000;
       const raw = cfg.min > 0 ? cfg.min * (cfg.max / cfg.min) ** ratio : cfg.min + (cfg.max - cfg.min) * ratio;
       const v = Math.min(cfg.max, Math.max(cfg.min, Number((Math.round(raw / cfg.step) * cfg.step).toFixed(8))));
       cfg.value = v;
+      cfg.lastAppliedValue = v;
       this.vdlgInput.value = String(v);
       this.updateValueSlider(v);
       cfg.onChange?.(v);
@@ -94,7 +117,17 @@ export class UI {
       if (valid) {
         cfg.value = v;
         this.updateValueSlider(v);
-        cfg.onChange?.(v);
+        if (!cfg.keyboardOnly) {
+          cfg.lastAppliedValue = v;
+          cfg.onChange?.(v);
+        }
+      }
+    });
+    this.vdlgInput?.addEventListener("change", commitKeyboardValue);
+    this.vdlgInput?.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && this._vdialogCfg?.keyboardOnly) {
+        event.preventDefault();
+        commitKeyboardValue();
       }
     });
   }
@@ -137,7 +170,10 @@ export class UI {
   openValueDialog(cfg) {
     this._dialogPreviousFocus = document.activeElement;
     this._vdialogCfg = cfg;
+    cfg.lastAppliedValue = cfg.value;
     this.vdlgInput.setAttribute("aria-invalid", "false");
+    this.vdlgInput.inputMode = cfg.keyboardOnly ? "text" : "decimal";
+    this.vdialog.querySelector('.vdlg-tab[data-mode="slider"]')?.classList.toggle("hidden", !!cfg.keyboardOnly);
     if (this.vdlgTitle) this.vdlgTitle.textContent = cfg.title;
     if (this.vdlgUnit) this.vdlgUnit.textContent = cfg.unit || "";
     const r = this.vdlgRange;
@@ -150,9 +186,9 @@ export class UI {
     if (this.vdlgMax) this.vdlgMax.textContent = this._fmtTick(cfg.max);
     this.updateValueSlider(cfg.value);
     if (this.vdlgInput) this.vdlgInput.value = String(cfg.value);
-    this.setValueDialogMode("slider");
     this.vdialog?.classList.remove("hidden");
-    document.getElementById("vdlg-close").focus();
+    this.setValueDialogMode(cfg.keyboardOnly ? "keyboard" : "slider");
+    if (!cfg.keyboardOnly) document.getElementById("vdlg-close").focus();
   }
 
   updateValueSlider(value) {
@@ -480,6 +516,11 @@ export class UI {
     const stats = element.statistics || {};
     const fmt = (value, unit) => `${String(Number(Number(value || 0).toFixed(2)))} ${unit}`;
     const values = { 输出电压: fmt(stats.电压, "V"), 输出电流: fmt(stats.电流, "A"), 输出功率: fmt(stats.功率, "W"), 输出状态: stats.状态 ? "H" : "L" };
+    if (element.modelId === "8bit Display") {
+      const display = formatDisplayByte(stats);
+      values["十进制显示值"] = display.decimal;
+      values["二进制显示值"] = display.binary;
+    }
     for (const row of this.inspRows.querySelectorAll(".row[data-property]")) {
       const value = values[row.dataset.property];
       const stat = row.querySelector(".stat");

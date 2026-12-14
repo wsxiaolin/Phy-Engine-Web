@@ -3,6 +3,9 @@
 let _catalog = null;
 let _chips = null;
 
+// Pin data is generated into build/assets/catalog.json from Unity prefabs by tools/extract_components.py.
+// This module loads that catalogue and owns the frontend model support list.
+
 export async function loadCatalog() {
   if (_catalog) return _catalog;
   const [cat, chips] = await Promise.all([
@@ -58,7 +61,6 @@ const SUPPORTED = new Set([
   "Simple Ammeter", "Simple Voltmeter", "Galvanometer", "Microammeter",
   "Electricity Meter", "Multimeter",
   "SPDT Switch", "DPDT Switch", "Slide Rheostat", "Analog Joystick",
-  "8bit Input", "8bit Display",
 
   // 2026-11-29: Engine eaeb072 的 49 条别名中，经 PhysicsLab build/analyze/write_back
   // 验证的二引脚元件。其余需引擎侧增加多引脚映射或显式电阻网络展开。
