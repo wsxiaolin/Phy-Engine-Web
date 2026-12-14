@@ -5,7 +5,9 @@
   "type": "module",
   "description": "Physics-Lab circuit mode on Phy-Engine (WASM) + Three.js",
   "scripts": {
+    "predev": "node ../tools/sync-electromagnetism-engine.mjs",
     "dev": "vite",
+    "prebuild": "node ../tools/sync-electromagnetism-engine.mjs",
     "build": "vite build",
     "preview": "vite preview"
   },

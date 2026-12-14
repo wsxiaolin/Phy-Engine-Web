@@ -36,7 +36,7 @@ The build writes the standalone editor and the embed entry to `web/dist/`, and c
 - Local experiment storage when standalone. Community browsing uses the Vite `/community-api` proxy in development/preview; a static production host must provide an equivalent same-origin reverse proxy. In a portal iframe, community requests are delegated to the parent.
 - A portal embed entry at `web/embed.html`. The bridge is enabled when the page is loaded with `?portal=1` inside a same-origin iframe.
 
-The project implements the circuit editor only. It does not implement the Physics Lab celestial or electromagnetism modes.
+The project includes the circuit editor and an independent [electromagnetism MVP](docs/ELECTROMAGNETISM-WEB.md) at `electromagnet.html`. The latter lazily loads a pinned Rust WASM engine and uses a separate JSON API; the original C++ circuit runtime is unchanged. The celestial mode is not implemented.
 
 ## Checks
 
@@ -86,6 +86,7 @@ The portal shell is maintained in the separate `plweb2` repository. This reposit
 
 ## Documentation map
 
+- [ELECTROMAGNETISM-WEB.md](docs/ELECTROMAGNETISM-WEB.md): independent Rust WASM field and force MVP.
 - [ENGINE_API.md](docs/ENGINE_API.md): `.plsave`, C API and ModelID adapter reference.
 - [HANDOVER-WEB.md](docs/HANDOVER-WEB.md): current development, build, and integration notes.
 - [EMBED.md](docs/EMBED.md): iframe setup and `postMessage` protocol.
