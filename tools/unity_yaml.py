@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Unity YAML asset parsing utilities: documents, prefabs, materials, GUID map."""
 import os, re, sys, json, glob
-import yaml
 
 UNITY_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'unity'))
 
 def load_yaml_docs(path):
     """Parse a Unity serialized file into a list of (classid, fileid, dict)."""
+    import yaml
+
     with open(path, 'r', encoding='utf-8', errors='replace') as f:
         text = f.read()
     if not text.startswith('%YAML'):
@@ -101,6 +102,8 @@ def fbx_meta_mesh_names(fbx_rel_path):
     禁止用 4300000+2i 遍历序猜测（顺序与导入器分配序不同，会张冠李戴）。
     返回 {fileID(int): name(str)}；meta 缺失或无表时返回 {}。
     """
+    import yaml
+
     meta_path = os.path.join(UNITY_ROOT, fbx_rel_path + '.meta')
     try:
         with open(meta_path, 'r', encoding='utf-8', errors='replace') as f:
