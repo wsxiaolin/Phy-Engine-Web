@@ -12,6 +12,10 @@ export const recipePaths = [
   "tools/wasm-artifact.mjs", "tools/sync-wasm.mjs",
 ];
 export const runtimeFiles = ["phy_engine.js", "phy_engine.wasm"];
+export const buildInputPaths = [
+  ".github/workflows/circuit-wasm.yml", "tools/wasm-source.json",
+  "tools/build_wasm.sh", "tools/wasm-heap-views.js", "tools/wasm-smoke.mjs",
+];
 export const payloadFiles = [...runtimeFiles, "smoke.json", "wasm-manifest.json", "SHA256SUMS"];
 export const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 export const digestFile = (path) => {
@@ -35,7 +39,10 @@ export function verifyPayload(dir) {
   const pin = sourcePin();
   assert.deepEqual(manifest.engine, pin.engine, "artifact engine must match tracked full SHA pin");
   assert.deepEqual(manifest.emsdk, pin.emsdk, "artifact SDK must match tracked pin");
-  assert.deepEqual(manifest.recipe, recipe(), "artifact recipe must match this checkout");
+  assert.deepEqual(Object.keys(manifest.recipe).sort(), Object.keys(recipe()).sort(), "artifact recipe file list");
+  const currentRecipe = recipe();
+  for (const path of buildInputPaths) assert.equal(manifest.recipe[path], currentRecipe[path], `artifact build recipe: ${path}`);
+  for (const [path, digest] of Object.entries(manifest.recipe)) assert.match(digest, /^[0-9a-f]{64}$/, `recipe SHA256: ${path}`);
   assert.equal(manifest.provenance.repository, "wsxiaolin/Phy-Engine-Web");
   assert.equal(manifest.provenance.workflow, ".github/workflows/circuit-wasm.yml");
   assert.match(manifest.provenance.headSha, /^[0-9a-f]{40}$/);

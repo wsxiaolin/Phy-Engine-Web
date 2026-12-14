@@ -25,7 +25,9 @@ jobs:
       - run: python3 -B tools/test_fix_pins.py
       - run: npm ci --prefix web
       - run: npm run build --prefix web
-      - run: node --test tools/embed_bridge.test.mjs tools/component_editor.test.mjs
+      - run: node --test tools/embed_bridge.test.mjs tools/component_editor.test.mjs tools/wasm-lock.test.mjs
+      - run: node tools/sync-wasm.mjs --check
+      - run: node tools/wasm-smoke.mjs
       - run: node tools/smoke_test.mjs
       - run: node tools/verify_plsave.mjs
       - uses: actions/upload-artifact@v4

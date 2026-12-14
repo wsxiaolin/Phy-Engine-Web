@@ -23,21 +23,17 @@ Emscripten is **4.0.22**; the emsdk checkout is pinned to its full 4.0.22 tag co
 
 ## Synchronize one successful run
 
-Requirements: Node.js 24, `gh` authenticated for Actions read access, Git and Git LFS. Run from this checkout, with no uncommitted runtime/lock edits:
+Requirements: Node.js 24, Python 3 (standard-library ZIP reader), `gh` authenticated for Actions read access, Git and Git LFS. Run from this checkout, with no uncommitted runtime/lock edits:
 
 ```sh
 node tools/sync-wasm.mjs --run RUN_ID
 ```
 
-The default downloader uses `gh run download`. If that command is unavailable or unreliable, use the API fallback (also needs `unzip`):
+The downloader uses the authenticated GitHub Actions API to obtain a temporary signed HTTPS link and downloads it without forwarding the GitHub token. It needs Actions read access even with `--verify-only`. It checks GitHub's archive SHA-256, bounds the download and zip expansion, rejects unexpected files, path traversal and symlinks, and unpacks with Python's standard library. Some managed local proxy setups block `gh run download` when it follows Azure redirects, so this path uses a standard HTTPS client for storage instead. `node tools/sync-wasm.mjs --run RUN_ID --verify-only` validates the archive and remote recipe without changing runtime files; it still writes downloaded verification data under this checkout's ignored `.cache/`.
 
-```sh
-node tools/sync-wasm.mjs --run RUN_ID --via api
-```
+The engine/SDK pin and build/smoke input hashes must match the current checkout. The manifest also records the packaging/downloader hashes at the run's source revision and verifies them against GitHub, but downloader-only maintenance does not require recompiling identical C++ output. A changed source pin, compiler settings, heap-view implementation or smoke contract does require a fresh successful build.
 
-Both paths query the explicit run and exact attempt, require its successful conclusion, repository and workflow identity, reject expired or ambiguous artifacts, check the tracked engine/SDK pin and current recipe hashes, check the recipe files against the GitHub run's source revision, check real WASM magic and JS size, and verify `SHA256SUMS` plus the detailed electrical smoke report **before writing anything in build/wasm**. The API path also checks GitHub's archive digest when available and rejects unexpected archive paths. Hash checks are integrity checks; review the pin and recipe like source code before running them.
-
-For a manually downloaded artifact, retain the run association:
+For a manually downloaded artifact, retain the run association. `--from-dir` compares every file with a separately archive-digest-verified copy of that official run (so it still needs network access; a self-written manifest is not trusted):
 
 ```sh
 gh run download RUN_ID --repo wsxiaolin/Phy-Engine-Web \

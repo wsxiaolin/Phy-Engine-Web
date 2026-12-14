@@ -41,8 +41,13 @@ const document = {
 const context = vm.createContext({
   document, console,
   THREE: { Vector3: class {} },
-  isSupported: (id) => !id.startsWith("8bit"),
+  isSupported: () => true,
+  performance: { now: () => 0 },
+  expandMeters: (elements, wires) => ({ elements, wires }),
+  METER_MODELS: new Set(),
+  pinsOf: (modelId) => Array.from({ length: ({ "8bit Input": 8, "8bit Display": 8, Resistor: 2, Comparator: 3, "Logic Input": 1, "Logic Output": 1, "Schmitt Trigger": 2 })[modelId] || 0 }),
 });
+vm.runInContext(strip(source("state.js")) + "\nglobalThis.Experiment = Experiment;", context);
 vm.runInContext(strip(source("ui.js")) + "\nglobalThis.UI = UI; globalThis.formatDisplayByte = formatDisplayByte;", context);
 vm.runInContext(strip(source("app.js")) + "\nglobalThis.App = App; globalThis.fmtVal = fmtVal; globalThis.propRange = propRange;", context);
 const { UI, App, propRange, fmtVal, formatDisplayByte } = context;
@@ -72,7 +77,7 @@ test("byte readouts refresh in place using the initial inspector format", () => 
     })),
     querySelector: () => null,
   };
-  for (const value of [0, 1, 85, 255]) {
+  for (const value of [0, 1, 0xA5, 0x3C, 255]) {
     ui.updateInspectorStats({ modelId: "8bit Display", statistics: { 十进制: value } });
     const display = formatDisplayByte({ 十进制: value });
     assert.equal(values["十进制显示值"], display.decimal);
@@ -162,10 +167,68 @@ test("merged summary toolbar keeps only delete/details for every component type"
   assert.ok(source("app.js").includes("this._onReady?.()"));
 });
 
-test("8bit models stay disabled until the shipped WASM adapter is updated", async () => {
+test("8bit editor payload preserves all lanes in digital-only and mixed circuits", () => {
+  const app = Object.create(App.prototype);
+  const makeElement = (modelId, identifier, properties = {}) => ({
+    modelId, label: identifier, id: identifier, identifier, properties,
+    position: { x: 0, y: 0, z: 0 }, statistics: {},
+  });
+  const run = (elements, wires) => {
+    const exp = new context.Experiment();
+    exp.elements = elements;
+    exp.wires = wires;
+    app.experiment = exp;
+    app.rails = { selection: null };
+    app.ui = { setPerf() {}, toast(message) { throw new Error(message); } };
+    app.engine = {
+      load(json) { this.payload = JSON.parse(JSON.parse(json).Experiment.StatusSave); },
+      build() {}, analyze() {}, digitalClk() {}, writeBack() {},
+      dump() { return JSON.stringify({ StatusSave: JSON.stringify({ Elements: [] }) }); },
+    };
+    app.simulate(false);
+    assert.equal(app.lastSimError, undefined);
+    return app.engine.payload;
+  };
+  const input = makeElement("8bit Input", "input", { 十进制: 255 });
+  const display = makeElement("8bit Display", "display");
+  const byteWires = Array.from({ length: 8 }, (_, pin) => ({ source: "input", sourcePin: pin, target: "display", targetPin: pin, colorName: "蓝色导线" }));
+
+  const digital = run([input, display], byteWires);
+  assert.deepEqual(plain(digital.Elements.map((e) => e.ModelID)), ["8bit Input", "8bit Display"]);
+  assert.deepEqual(plain(digital.Wires.map((w) => [w.SourcePin, w.TargetPin])), Array.from({ length: 8 }, (_, pin) => [pin, pin]));
+  assert.ok(!digital.Wires.some((w) => w.Source === "__ground__" || w.Target === "__ground__"));
+
+  const logicOnly = run([
+    makeElement("Logic Input", "logic-in"),
+    makeElement("Schmitt Trigger", "schmitt"),
+    makeElement("Logic Output", "logic-out"),
+  ], [
+    { source: "logic-in", sourcePin: 0, target: "schmitt", targetPin: 0, colorName: "蓝色导线" },
+    { source: "schmitt", sourcePin: 1, target: "logic-out", targetPin: 0, colorName: "蓝色导线" },
+  ]);
+  assert.ok(!logicOnly.Wires.some((w) => w.Source === "__ground__" || w.Target === "__ground__"));
+
+  const mixed = run([
+    input, display,
+    makeElement("Comparator", "cmp"),
+    makeElement("Resistor", "r1", { 电阻: 100 }),
+    makeElement("Resistor", "r2", { 电阻: 100 }),
+  ], [
+    ...byteWires,
+    { source: "input", sourcePin: 0, target: "cmp", targetPin: 0, colorName: "蓝色导线" },
+    { source: "cmp", sourcePin: 1, target: "r1", targetPin: 0, colorName: "蓝色导线" },
+    { source: "r1", sourcePin: 1, target: "r2", targetPin: 0, colorName: "蓝色导线" },
+  ]);
+  const groundWire = mixed.Wires.find((w) => w.Source === "__ground__");
+  assert.deepEqual([groundWire?.Target, groundWire?.TargetPin], ["r1", 0]);
+  assert.ok(!mixed.Wires.some((w) => w.Source === "__ground__" && w.Target === "input"));
+  assert.deepEqual(plain(mixed.Wires.filter((w) => w.Source === "input" && w.Target === "display").map((w) => [w.SourcePin, w.TargetPin])), Array.from({ length: 8 }, (_, pin) => [pin, pin]));
+});
+
+test("8bit models are enabled only with the checked-in adapter-verified runtime", async () => {
   const catalog = await import(`data:text/javascript;base64,${Buffer.from(source("catalog.js")).toString("base64")}`);
-  assert.equal(catalog.isSupported("8bit Input"), false);
-  assert.equal(catalog.isSupported("8bit Display"), false);
+  assert.equal(catalog.isSupported("8bit Input"), true);
+  assert.equal(catalog.isSupported("8bit Display"), true);
   assert.equal(catalog.isSupported("Slide Rheostat"), true);
   assert.equal(catalog.isSupported("Student Source"), true);
 });
