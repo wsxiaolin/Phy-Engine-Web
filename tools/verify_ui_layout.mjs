@@ -69,16 +69,25 @@ try {
   assert.equal(await visible("#component-summary"), true);
   assert.equal(await visible("#inspector"), false);
   assert.equal(await page.locator("#palette").evaluate((el) => el.inert), false, "Placed component keeps the palette open");
-  assert.equal(await page.locator(".component-actions button").count(), 3);
-  await page.locator('.component-actions button[title="固定位置"]').click();
+  assert.equal(await page.locator(".component-actions button").count(), 2);
+  await page.locator('#component-summary button[title="固定位置"]').click();
   assert.equal(await page.evaluate((id) => window.__app.experiment.getElement(id).locked, elementId), true);
   assert.equal(await page.evaluate((id) => JSON.parse(window.__app.experiment.toPlsave().Experiment.StatusSave).Elements.find((item) => item.Identifier === id).IsLocked, elementId), true);
-  await page.locator('.component-actions button[title="翻转方向"]').click();
-  assert.ok(Math.abs(await page.evaluate((id) => window.__app.experiment.getElement(id).rotY, elementId) - Math.PI) < 1e-6);
-  await page.locator('.component-actions button[title="解锁位置"]').click();
+  await page.locator('#component-summary button[title="解锁位置"]').click();
   assert.equal(await page.evaluate((id) => window.__app.experiment.getElement(id).locked, elementId), false);
-  await page.locator(".summary-title").click();
+  await page.locator('.component-actions button[title="展开详细菜单"]').click();
   assert.equal(await visible("#inspector"), true);
+  const rotationBefore = await page.evaluate((id) => window.__app.experiment.getElement(id).rotY || 0, elementId);
+  await page.locator("#inspector .insp-actions").getByRole("button", { name: "旋转", exact: true }).click();
+  const rotationAfter = await page.evaluate((id) => ({
+    model: window.__app.experiment.getElement(id).rotY,
+    mesh: window.__app.elementObjects.get(id).rotation.y,
+  }), elementId);
+  assert.ok(Math.abs(rotationAfter.model - rotationBefore - Math.PI / 2) < 1e-6);
+  assert.ok(Math.abs(rotationAfter.mesh - rotationAfter.model) < 1e-6);
+  assert.equal((await page.locator('.row[data-property="角度 Y"] .stat').textContent()).trim(), `${(rotationAfter.model * 180 / Math.PI).toFixed(1)} °`);
+  assert.equal(await visible("#inspector"), true, "Rotation keeps details open");
+  assert.equal(await visible(".component-actions"), false, "Rotation does not restore the floating toolbar");
   await page.click("#inspector-close");
   assert.equal(await visible("#component-summary"), true, "Closing details returns to the component summary");
   await page.locator(".summary-title").click();
