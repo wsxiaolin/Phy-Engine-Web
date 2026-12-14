@@ -225,6 +225,27 @@ test("8bit editor payload preserves all lanes in digital-only and mixed circuits
   assert.deepEqual(plain(mixed.Wires.filter((w) => w.Source === "input" && w.Target === "display").map((w) => [w.SourcePin, w.TargetPin])), Array.from({ length: 8 }, (_, pin) => [pin, pin]));
 });
 
+test("unsafe synthetic ground is reported without loading or throwing from simulation", () => {
+  const app = Object.create(App.prototype);
+  const exp = new context.Experiment();
+  exp.elements = [
+    { id: "input", modelId: "8bit Input", position: { x: 0, y: 0, z: 0 }, properties: { 十进制: 255 } },
+    { id: "cmp", modelId: "Comparator", position: { x: 1, y: 0, z: 0 }, properties: {} },
+  ];
+  exp.wires = [{ source: "input", sourcePin: 0, target: "cmp", targetPin: 0, colorName: "蓝色导线" }];
+  app.experiment = exp;
+  const messages = [];
+  app.ui = { toast: (message) => messages.push(message) };
+  let loaded = false;
+  app.engine = { load() { loaded = true; } };
+  assert.doesNotThrow(() => app.simulate(false));
+  assert.match(app.lastSimError, /接地/);
+  assert.equal(loaded, false);
+  assert.deepEqual(messages, []);
+  assert.doesNotThrow(() => app.simulate(true));
+  assert.deepEqual(messages, [app.lastSimError]);
+});
+
 test("8bit models are enabled only with the checked-in adapter-verified runtime", async () => {
   const catalog = await import(`data:text/javascript;base64,${Buffer.from(source("catalog.js")).toString("base64")}`);
   assert.equal(catalog.isSupported("8bit Input"), true);
