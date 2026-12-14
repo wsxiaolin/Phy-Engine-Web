@@ -52,6 +52,18 @@ lever-arm torque about a rigid body's centre. No rigid-body motion or compass
 alignment is integrated automatically. There are at most 16 objects and four
 bar magnets. Persistence and embed support are deferred.
 
+## Keyboard access
+
+Use Tab to reach the native placement-tool buttons and activate a tool with
+Enter or Space. Activate **键盘操作画布** to move focus directly to the canvas,
+or Tab to the canvas. With canvas focus, Enter or Space places the selected
+object type at the yellow probe point. Shift + arrow keys move the probe by
+0.025 m even when an object is selected. Arrow keys move the selected object;
+when no object is selected they move the probe. Escape cancels a placement tool,
+and Delete / Backspace removes the selected object. Tab leaves the canvas
+normally. The accessible object selector and numeric editors remain available
+for choosing an object and editing its position/parameters without pointing.
+
 ## Pinned wasm-bindgen artefacts
 
 `tools/sync-electromagnetism-engine.mjs` downloads the five tracked `pkg/` files

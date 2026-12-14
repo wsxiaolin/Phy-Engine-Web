@@ -31,6 +31,7 @@
             <button type="button" data-tool="compass" aria-pressed="false">指南针</button>
           </div>
           <p class="hint">选工具后点空白处创建；拖动已有对象。选择工具点空白处移动取样点。最多16个对象、4个磁铁。</p>
+          <button id="focus-canvas" type="button">键盘操作画布</button>
           <div class="button-row"><button id="reset-scene" type="button">恢复电磁示例</button><button id="clear-scene" type="button">清空</button></div>
         </section>
         <section class="panel">
@@ -92,11 +93,12 @@
       <section class="experiment" aria-label="二维电磁场">
         <div class="canvas-card">
           <div class="canvas-header"><span>XZ 平面 · Y = 0</span><span>宽 3 m × 高 2 m</span></div>
-          <canvas id="field-canvas" tabindex="0" aria-label="电荷实验画布。点击创建或取样；拖动电荷；选中后方向键移动，Delete 删除。"></canvas>
+          <canvas id="field-canvas" tabindex="0" aria-describedby="canvas-help" aria-label="电磁实验画布。"></canvas>
+          <p id="canvas-help" class="canvas-help" role="note">键盘：先用 Tab 选择放置工具，点「键盘操作画布」把焦点移到画布。聚焦后按 Enter / 空格在黄色取样点放置所选对象；Escape 取消放置。Shift + 方向键移动取样点；方向键移动所选对象（未选对象时移动取样点）；Delete 删除所选对象。</p>
           <div class="legend"><span class="electric">→ E / 场线</span><span class="magnetic">⊙ B 出屏 / ⊗ 入屏</span><span class="force">→ F</span><span>◇ 取样点</span></div>
         </div>
         <div class="readouts">
-          <section class="panel"><h2>取样点 <span id="probe-position"></span></h2><dl id="probe-readout"><dt>E / (V/m)</dt><dd>启动后显示</dd><dt>B / T</dt><dd>启动后显示</dd></dl></section>
+          <section class="panel"><h2>取样点 <span id="probe-position" aria-live="polite"></span></h2><dl id="probe-readout"><dt>E / (V/m)</dt><dd>启动后显示</dd><dt>B / T</dt><dd>启动后显示</dd></dl></section>
           <section class="panel"><h2>所选对象 · 外场 / 受力 / 力矩</h2><dl id="selected-readout"><dt>F / N</dt><dd>选择电荷后显示</dd></dl></section>
         </div>
         <p class="experiment-note">坐标与返回向量均按 (X, Y, Z) 的 SI 单位显示；屏幕向右为 +X、向上为 +Z，−Y 指向屏幕外。点源在 0.01 m 内软化。试探电荷 ±10⁻¹² C 不作为电场源。</p>

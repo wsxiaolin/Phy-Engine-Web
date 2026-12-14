@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import path from "node:path";
 import { loadElectromagnetismEngine } from "../web/src/electromagnetism/engine.js";
 import { buildRequest, createObject, createViewport } from "../web/src/electromagnetism/scene.js";
+import { canvasKeyAction } from "../web/src/electromagnetism/canvas-keyboard.js";
 
 const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const packageDirectory = path.join(root, "web/public/wasm/electromagnetism");
@@ -87,6 +88,24 @@ const projected = viewport.toWorld(...viewport.toCanvas([0.5, 0, -0.25]));
 assert.ok(Math.abs(projected[0] - 0.5) < 1e-12 && Math.abs(projected[2] + 0.25) < 1e-12,
   "canvas XZ mapping round trips in metres");
 
+// Placement remains available with canvas focus, even while another object is selected.
+for (const type of ["positive", "negative", "positive-test", "negative-test", "magnet", "compass"]) {
+  const action = canvasKeyAction({ key: "Enter", activeTool: type, hasSelection: true });
+  assert.deepEqual(action, { type: "place-object", objectType: type });
+  const placed = createObject(50, action.objectType, [0.4, 0, -0.2]);
+  assert.deepEqual(placed.position, [0.4, 0, -0.2], "keyboard placement uses SI probe position");
+  assert.deepEqual(canvasKeyAction({ key: " ", activeTool: type }), action, "space also places objects");
+}
+assert.deepEqual(canvasKeyAction({ key: "ArrowRight", shiftKey: true, hasSelection: true }),
+  { type: "move-probe", delta: [0.025, 0] }, "Shift moves probe without changing selected object");
+assert.deepEqual(canvasKeyAction({ key: "ArrowUp", hasSelection: false }),
+  { type: "move-probe", delta: [0, 0.025] }, "arrows reach probe when nothing is selected");
+assert.deepEqual(canvasKeyAction({ key: "ArrowLeft", hasSelection: true }),
+  { type: "move-object", delta: [-0.025, 0] }, "existing object keyboard movement is preserved");
+assert.equal(canvasKeyAction({ key: "Enter", activeTool: "select" }), null);
+assert.equal(canvasKeyAction({ key: "Escape", activeTool: "magnet" }).type, "cancel-placement");
+assert.equal(canvasKeyAction({ key: "Tab", hasSelection: true }), null, "canvas does not trap Tab");
+
 for (const relative of [
   "web/dist/wasm/phy_engine.wasm",
   "web/dist/wasm/electromagnetism/electromagnetism_engine_bg.wasm",
@@ -107,4 +126,11 @@ assert.ok(entryPath, "Vite emits the independent electromagnetism entry");
 assert.ok(entryPath.startsWith("./"), "built entry uses relative paths for subdirectory hosts");
 const entry = await readFile(new URL(entryPath, pathToFileURL(path.join(root, "web/dist/electromagnet.html"))), "utf8");
 assert.ok(!entry.includes("phy_engine.js"), "electromagnetism entry does not load the circuit runtime");
+const pageSource = await readFile(path.join(root, "web/electromagnet.html"), "utf8");
+const appSource = await readFile(path.join(root, "web/src/electromagnet.js"), "utf8");
+assert.match(pageSource, /id="focus-canvas"/, "page offers a keyboard-accessible canvas focus control");
+assert.match(pageSource, /aria-describedby="canvas-help"/, "canvas announces its keyboard instructions");
+assert.match(pageSource, /Shift \+ 方向键移动取样点/, "visible keyboard help documents probe movement");
+assert.match(appSource, /canvas\.addEventListener\("keydown"/, "focused canvas handles keyboard input");
+assert.match(appSource, /addObjectAt\(action\.objectType, probePosition\)/, "keyboard placement uses the shared object creator");
 console.log(`Electromagnetism API smoke passed (engine ${engine.version}; circuit and Rust WASM assets copied).`);

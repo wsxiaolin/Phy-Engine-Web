@@ -1,5 +1,6 @@
 import "./electromagnet.css";
 import { initElectromagnetismEngine } from "./electromagnetism/engine.js";
+import { canvasKeyAction } from "./electromagnetism/canvas-keyboard.js";
 import { MAX_MAGNETS, MAX_OBJECTS, MODELS, buildRequest, clampPosition, createObject, createViewport, directionVector } from "./electromagnetism/scene.js";
 
 const canvas = document.querySelector("#field-canvas");
@@ -461,6 +462,25 @@ function selectObject(id) {
   queuePhysics();
 }
 
+function syncToolButtons() {
+  for (const button of document.querySelectorAll("[data-tool]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.tool === activeTool));
+  }
+}
+
+function addObjectAt(type, position) {
+  if (objects.length >= MAX_OBJECTS) { say(`最多放置 ${MAX_OBJECTS} 个对象。`, true); return false; }
+  if (type === "magnet" && objects.filter((object) => object.type === "magnet").length >= MAX_MAGNETS) {
+    say(`最多放置 ${MAX_MAGNETS} 个条形磁铁。`, true); return false;
+  }
+  const created = createObject(nextObjectId++, type, position);
+  objects.push(created);
+  activeTool = "select";
+  syncToolButtons();
+  selectObject(created.id);
+  return true;
+}
+
 function pointerPosition(event) {
   const rect = canvas.getBoundingClientRect();
   return { x: event.clientX - rect.left, y: event.clientY - rect.top };
@@ -502,17 +522,7 @@ canvas.addEventListener("pointerdown", (event) => {
     canvas.setPointerCapture(event.pointerId);
     canvas.focus({ preventScroll: true });
   } else if (activeTool !== "select") {
-    if (objects.length >= MAX_OBJECTS) { say(`最多放置 ${MAX_OBJECTS} 个对象。`, true); return; }
-    if (activeTool === "magnet" && objects.filter((object) => object.type === "magnet").length >= MAX_MAGNETS) {
-      say(`最多放置 ${MAX_MAGNETS} 个条形磁铁。`, true); return;
-    }
-    const created = createObject(nextObjectId++, activeTool, viewport.toWorld(point.x, point.y));
-    objects.push(created);
-    activeTool = "select";
-    for (const button of document.querySelectorAll("[data-tool]")) {
-      button.setAttribute("aria-pressed", String(button.dataset.tool === activeTool));
-    }
-    selectObject(created.id);
+    addObjectAt(activeTool, viewport.toWorld(point.x, point.y));
     canvas.focus({ preventScroll: true });
   } else {
     probePosition = clampPosition(viewport.toWorld(point.x, point.y));
@@ -539,10 +549,8 @@ canvas.addEventListener("pointercancel", endDrag);
 for (const button of document.querySelectorAll("[data-tool]")) {
   button.addEventListener("click", () => {
     activeTool = button.dataset.tool;
-    for (const item of document.querySelectorAll("[data-tool]")) {
-      item.setAttribute("aria-pressed", String(item === button));
-    }
-    say(activeTool === "select" ? "点画布移动取样点；拖动对象可移动位置。" : `已选择${MODELS[activeTool].label}，点画布放置。`);
+    syncToolButtons();
+    say(activeTool === "select" ? "方向键移动所选对象，Shift + 方向键移动取样点。" : `已选择${MODELS[activeTool].label}；点画布放置，或点「键盘操作画布」后按 Enter / 空格在取样点放置。`);
   });
 }
 
@@ -603,18 +611,38 @@ for (const selector of ["#show-electric", "#show-magnetic", "#show-lines", "#sho
   });
 }
 
+document.querySelector("#focus-canvas").addEventListener("click", () => {
+  canvas.focus();
+  say(activeTool === "select"
+    ? "画布已聚焦；Shift + 方向键移动取样点，方向键移动所选对象。"
+    : `画布已聚焦；Shift + 方向键移动取样点，Enter / 空格放置${MODELS[activeTool].label}。`);
+});
+
 canvas.addEventListener("keydown", (event) => {
-  if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) return;
-  if ((event.key === "Delete" || event.key === "Backspace") && selectedObject()) {
-    event.preventDefault(); document.querySelector("#delete-object").click(); return;
-  }
-  const offsets = { ArrowLeft: [-0.025, 0], ArrowRight: [0.025, 0], ArrowUp: [0, 0.025], ArrowDown: [0, -0.025] };
-  const offset = offsets[event.key];
-  if (!offset || !selectedObject()) return;
+  if (event.target !== canvas || event.ctrlKey || event.metaKey || event.altKey) return;
+  const action = canvasKeyAction({ key: event.key, shiftKey: event.shiftKey,
+    activeTool, hasSelection: Boolean(selectedObject()) });
+  if (!action) return;
   event.preventDefault();
-  const charge = selectedObject();
-  charge.position = clampPosition([charge.position[0] + offset[0], 0, charge.position[2] + offset[1]]);
-  updateObjectControls(); queuePhysics();
+  if (action.type === "cancel-placement") {
+    activeTool = "select";
+    syncToolButtons();
+    say("已取消放置；Shift + 方向键仍可移动取样点。");
+  } else if (action.type === "delete-object") {
+    document.querySelector("#delete-object").click();
+  } else if (action.type === "place-object") {
+    if (!event.repeat) addObjectAt(action.objectType, probePosition);
+  } else if (action.type === "move-probe") {
+    probePosition = clampPosition([probePosition[0] + action.delta[0], 0,
+      probePosition[2] + action.delta[1]]);
+    queuePhysics();
+  } else if (action.type === "move-object") {
+    const object = selectedObject();
+    object.position = clampPosition([object.position[0] + action.delta[0], 0,
+      object.position[2] + action.delta[1]]);
+    updateObjectControls();
+    queuePhysics();
+  }
 });
 
 new ResizeObserver(resizeCanvas).observe(canvas);
