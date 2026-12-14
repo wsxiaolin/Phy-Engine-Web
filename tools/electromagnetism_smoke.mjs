@@ -103,6 +103,16 @@ assert.deepEqual(canvasKeyAction({ key: "ArrowUp", hasSelection: false }),
 assert.deepEqual(canvasKeyAction({ key: "ArrowLeft", hasSelection: true }),
   { type: "move-object", delta: [-0.025, 0] }, "existing object keyboard movement is preserved");
 assert.equal(canvasKeyAction({ key: "Enter", activeTool: "select" }), null);
+for (const key of [" ", "Spacebar"]) {
+  assert.equal(canvasKeyAction({ key, activeTool: "positive" }).type, "place-object");
+  // A successful placement resets activeTool to select; held Space must stay handled.
+  for (const repeat of [false, true]) {
+    assert.deepEqual(canvasKeyAction({ key, repeat, activeTool: "select", hasSelection: true }),
+      { type: "prevent-scroll" }, "post-placement Space must not scroll or place again");
+    assert.deepEqual(canvasKeyAction({ key, repeat, hasSelection: false }),
+      { type: "prevent-scroll" }, "Space without an active placement tool must not scroll");
+  }
+}
 assert.equal(canvasKeyAction({ key: "Escape", activeTool: "magnet" }).type, "cancel-placement");
 assert.equal(canvasKeyAction({ key: "Tab", hasSelection: true }), null, "canvas does not trap Tab");
 

@@ -12,6 +12,8 @@ export function canvasKeyAction({ key, shiftKey = false, activeTool = "select", 
   if ((key === "Enter" || key === " " || key === "Spacebar") && activeTool !== "select") {
     return { type: "place-object", objectType: activeTool };
   }
+  // Keep Space handled after placement resets the tool, including held-key repeats.
+  if (key === " " || key === "Spacebar") return { type: "prevent-scroll" };
   const delta = ARROWS[key];
   if (!delta) return null;
   if (shiftKey || !hasSelection) return { type: "move-probe", delta };
