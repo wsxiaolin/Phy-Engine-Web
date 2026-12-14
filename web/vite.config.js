@@ -105,6 +105,7 @@ export default defineConfig({
       input: {
         main: path.join(root, "index.html"),
         embed: path.join(root, "embed.html"),
+        electromagnetism: path.join(root, "electromagnet.html"),
       },
     },
   },
