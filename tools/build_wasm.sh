@@ -1,18 +1,24 @@
 #!/usr/bin/env bash
 # The remote circuit-wasm workflow calls this with a checkout of wasm-source.json's full SHA.
-# Requires emsdk 4.0.22, ripgrep and Node; never downloads or mutates engine sources.
+# Requires emsdk 4.0.22 and Node; never downloads or mutates engine sources.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENGINE_DIR="$(realpath "${1:-$HERE/../repo}")"
 OUT_DIR="$(realpath -m "${2:-$HERE/../build/wasm}")"
 EMXX="${EMXX:-em++}"
 command -v "$EMXX" >/dev/null || { echo 'em++ missing' >&2; exit 1; }
-command -v rg >/dev/null || { echo 'ripgrep missing' >&2; exit 1; }
-"$EMXX" --version | head -n 1 | rg ' 4\.0\.22 ' >/dev/null || { echo 'emsdk 4.0.22 is required' >&2; exit 1; }
+EM_VERSION="$("$EMXX" --version)"
+[[ "$EM_VERSION" == *' 4.0.22 '* ]] || { echo 'emsdk 4.0.22 is required' >&2; exit 1; }
 mkdir -p "$OUT_DIR"
 
-EXPORTS="_malloc,_free,$(rg -o 'extern "C"[^({;]*\b([A-Za-z_]\w*)\s*\(' "$ENGINE_DIR/src/dll_main.cpp" -r '$1' \
-  | LC_ALL=C sort -u | sed 's/^/_/' | paste -sd, -)"
+EXPORTS="$(node --input-type=module - "$ENGINE_DIR/src/dll_main.cpp" <<'NODE'
+import { readFileSync } from 'node:fs';
+const text = readFileSync(process.argv[2], 'utf8');
+const symbols = [...new Set([...text.matchAll(/extern "C"[^({;]*\b([A-Za-z_]\w*)\s*\(/g)].map((m) => `_${m[1]}`))].sort();
+if (symbols.length < 20) throw new Error('C API export extraction failed');
+console.log(['_malloc', '_free', ...symbols].join(','));
+NODE
+)"
 # pe_synth uses vendored Abseil flat hash containers. Headers alone do not link.
 # Keep these implementation files from the SAME pinned engine tree (no host libabsl).
 ABSL_SOURCES=(
