@@ -40,6 +40,7 @@ const document = {
 };
 const context = vm.createContext({
   document, console,
+  TABLE_Y: 0,
   THREE: { Vector3: class {} },
   isSupported: () => true,
   performance: { now: () => 0 },
@@ -47,6 +48,7 @@ const context = vm.createContext({
   METER_MODELS: new Set(),
   pinsOf: (modelId) => Array.from({ length: ({ "8bit Input": 8, "8bit Display": 8, Resistor: 2, Comparator: 3, "Logic Input": 1, "Logic Output": 1, "Schmitt Trigger": 2 })[modelId] || 0 }),
 });
+vm.runInContext(strip(source("interactions.js")), context);
 vm.runInContext(strip(source("state.js")) + "\nglobalThis.Experiment = Experiment;", context);
 vm.runInContext(strip(source("ui.js")) + "\nglobalThis.UI = UI; globalThis.formatDisplayByte = formatDisplayByte;", context);
 vm.runInContext(strip(source("app.js")) + "\nglobalThis.App = App; globalThis.fmtVal = fmtVal; globalThis.propRange = propRange;", context);
@@ -150,9 +152,9 @@ test("App passes parameter-specific keyboard configuration and applies full prec
   assert.equal(simulated, 1);
 });
 
-test("merged summary toolbar keeps only delete/details for every component type", () => {
+test("summary toolbar retains delete/details and adds confirmed model operations", () => {
   for (const modelId of ["SPDT Switch", "Battery Source", "Simple Ammeter", "Transistor"]) {
-    const el = { id: "component", modelId, locked: false };
+    const el = { id: "component", modelId, locked: false, properties: { 开关: 0 } };
     const app = Object.create(App.prototype);
     const point = { x: 0, y: 0, project() { return this; } };
     app.elementObjects = new Map([[el.id, { getWorldPosition: () => point }]]);
@@ -161,7 +163,7 @@ test("merged summary toolbar keeps only delete/details for every component type"
     app.ui = { componentSummary: new Element(document), componentActions: new Element(document), showComponentSummary() {} };
     app.updateComponentOverlays = () => {};
     app.showComponentSummary(el);
-    assert.deepEqual(app.ui.componentActions.children.map((button) => button.attributes["aria-label"]), ["删除元件", "展开详细菜单"]);
+    assert.deepEqual(app.ui.componentActions.children.map((button) => button.attributes["aria-label"]), modelId === "SPDT Switch" ? ["左侧开关", "右侧开关", "删除元件", "展开详细菜单"] : ["删除元件", "展开详细菜单"]);
   }
   assert.ok(source("app.js").includes("async init(onReady)"));
   assert.ok(source("app.js").includes("this._onReady?.()"));
@@ -252,4 +254,247 @@ test("8bit models are enabled only with the checked-in adapter-verified runtime"
   assert.equal(catalog.isSupported("8bit Display"), true);
   assert.equal(catalog.isSupported("Slide Rheostat"), true);
   assert.equal(catalog.isSupported("Student Source"), true);
+});
+
+// Interaction tests use the real App input router with only rendering stubbed.
+function interactionApp(modelId, properties = { 开关: 0 }) {
+  const app = Object.create(App.prototype);
+  const experiment = new context.Experiment();
+  const el = experiment.addElement({ modelId, identifier: "switch", label: modelId, position: { x: 0, y: 0, z: 0 }, properties });
+  const canvas = new Element(document);
+  const captured = new Set();
+  canvas.setPointerCapture = (id) => captured.add(id);
+  canvas.hasPointerCapture = (id) => captured.has(id);
+  canvas.releasePointerCapture = (id) => captured.delete(id);
+  const group = { userData: { elementId: el.id }, position: { set(x, y, z) { this.x = x; this.z = z; } } };
+  const body = { name: "base", parent: group };
+  const states = [];
+  let scheduled = 0;
+  app.canvas = canvas;
+  app.world = { controls: { enabled: true } };
+  app.experiment = experiment;
+  app.elementObjects = new Map([[el.id, group]]);
+  app.rails = { selection: el.id, dragging: null, placing: null, pendingWire: null };
+  app.ui = { componentActions: new Element(document), isSummaryOpen: () => false };
+  app.setPointer = () => {};
+  app.pickPin = () => null;
+  app.pick = () => ({ group, hit: { object: body } });
+  app.planePoint = () => ({ x: 0.2, z: 0.3 });
+  canvas.getBoundingClientRect = () => ({ left: 0, top: 0, right: 100, bottom: 100 });
+  app.overCanvas = () => false; // A newly opened overlay may cover the release.
+  app.syncPole = () => {};
+  app.syncLED = () => {};
+  app.syncWires = () => {};
+  app.cancelWire = () => {};
+  app.scheduleSimulate = () => scheduled++;
+  app.simulate = () => states.push(context.switchState(el));
+  const listeners = {};
+  context.window = { addEventListener(name, callback) { (listeners[name] ??= []).push(callback); } };
+  document.addEventListener = context.window.addEventListener;
+  app.bindPointer();
+  const emit = (name, event = {}) => { for (const callback of listeners[name] ?? []) callback(event); };
+  const pointer = (more = {}) => ({ pointerId: 1, pointerType: "mouse", button: 0, clientX: 20, clientY: 20, preventDefault() {}, stopPropagation() {}, ...more });
+  return { app, el, canvas, group, body, states, captured, emit, pointer, scheduled: () => scheduled };
+}
+
+test("confirmed binary models toggle exact properties and unrelated models have no action", () => {
+  for (const modelId of ["Simple Switch", "Air Switch", "Logic Input"]) {
+    const { app, el } = interactionApp(modelId, { 开关: 0, 高电平: 3, 低电平: 0 });
+    assert.equal(app.toggleInteractive(el.id), true);
+    assert.equal(el.properties.开关, 1);
+    assert.equal(app.toggleInteractive(el.id), true);
+    assert.equal(el.properties.开关, 0);
+    assert.equal(el.properties.高电平, 3);
+    assert.equal(el.properties.低电平, 0);
+    el.locked = true;
+    assert.equal(app.toggleInteractive(el.id), false);
+    assert.equal(el.properties.开关, 0);
+  }
+  for (const modelId of ["Spark Gap", "Relay Component", "Unknown Switch", "Push Switch"]) {
+    const { app, el } = interactionApp(modelId);
+    assert.equal(app.toggleInteractive(el.id), false);
+    assert.equal(el.properties.开关, 0);
+  }
+});
+
+test("SPDT/DPDT left and right operations preserve the neutral position", () => {
+  for (const modelId of ["SPDT Switch", "DPDT Switch"]) {
+    const { app, el } = interactionApp(modelId);
+    for (const [action, expected] of [["left", 1], ["left", 0], ["right", 2], ["right", 0], ["left", 1], ["right", 2], ["left", 1]]) {
+      assert.equal(app.toggleInteractive(el.id, action), true);
+      assert.equal(el.properties.开关, expected);
+    }
+    assert.equal(app.toggleInteractive(el.id, "tap"), false);
+    assert.equal(el.properties.开关, 1);
+    el.locked = true;
+    assert.equal(app.toggleInteractive(el.id, "right"), false);
+    assert.equal(el.properties.开关, 1);
+    const states = [0, 1, 2].map((state) => { el.properties.开关 = state; return context.poleAngle(el); });
+    assert.deepEqual(states, modelId === "SPDT Switch" ? [Math.PI / 4, 0, -Math.PI] : [Math.PI / 4, -Math.PI, 0]);
+  }
+});
+
+test("plain taps dispatch once while drag, cancellation, foreign pointers and locks do not toggle", () => {
+  for (const distance of [0, 3, 3.01, 10]) {
+    const h = interactionApp("Simple Switch");
+    h.canvas.emit("pointerdown", h.pointer());
+    assert.ok(h.captured.has(1));
+    h.canvas.emit("pointermove", h.pointer({ clientX: 20 + distance }));
+    assert.equal(h.app.rails.dragging.moved, distance > 3);
+    h.canvas.emit("pointerup", h.pointer({ clientX: 20 + distance }));
+    h.emit("pointerup", h.pointer({ clientX: 20 + distance }));
+    assert.equal(h.el.properties.开关, distance <= 3 ? 1 : 0);
+    assert.equal(h.scheduled(), 1);
+    assert.equal(h.app.rails.dragging, null);
+    assert.equal(h.captured.size, 0);
+    assert.deepEqual(plain(h.el.position), { x: 0, y: 0, z: 0 });
+  }
+  for (const end of ["pointercancel", "lostpointercapture"]) {
+    const h = interactionApp("Simple Switch");
+    h.canvas.emit("pointerdown", h.pointer());
+    h.canvas.emit(end, h.pointer());
+    assert.equal(h.el.properties.开关, 0);
+  }
+  const h = interactionApp("Simple Switch");
+  h.canvas.emit("pointerdown", h.pointer());
+  h.canvas.emit("pointerup", h.pointer({ pointerId: 2 }));
+  assert.ok(h.app.rails.dragging);
+  h.el.locked = true;
+  h.canvas.emit("pointerup", h.pointer());
+  assert.equal(h.el.properties.开关, 0);
+  h.canvas.emit("pointerdown", h.pointer());
+  assert.equal(h.app.rails.dragging, null);
+});
+
+test("terminal presses and pending wires never dispatch component taps", () => {
+  const h = interactionApp("Logic Input");
+  let pins = 0;
+  h.app.pickPin = () => ({ group: h.group, pin: { userData: { pinIndex: 0 } } });
+  h.app.handlePin = () => pins++;
+  h.canvas.emit("pointerdown", h.pointer());
+  h.canvas.emit("pointerup", h.pointer());
+  assert.equal(pins, 1);
+  assert.equal(h.el.properties.开关, 0);
+  h.app.pickPin = () => null;
+  h.app.rails.pendingWire = { id: "other", pinIndex: 0 };
+  h.canvas.emit("pointerdown", h.pointer());
+  h.canvas.emit("pointerup", h.pointer());
+  assert.equal(h.el.properties.开关, 0);
+});
+
+test("Push Switch only holds its button surface and releases on every interruption", () => {
+  for (const resting of [0, 1]) {
+    for (const end of ["pointerup", "pointercancel", "lostpointercapture", "blur", "outside-up", "hidden"]) {
+      const h = interactionApp("Push Switch", { 开关: resting, 默认开关: resting });
+      h.body.name = "Trigger";
+      h.canvas.emit("pointerdown", h.pointer());
+      assert.equal(h.app.rails.dragging, null);
+      assert.equal(h.el.switchPushed, true);
+      assert.equal(context.switchState(h.el), 1 - resting);
+      assert.equal(h.el.properties.开关, resting);
+      h.canvas.emit("pointermove", h.pointer({ clientX: 200 }));
+      assert.equal(h.app.rails.dragging, null);
+      assert.deepEqual(plain(h.el.position), { x: 0, y: 0, z: 0 });
+      if (end === "blur") h.emit("blur");
+      else if (end === "outside-up") h.emit("pointerup", h.pointer({ clientX: 200 }));
+      else if (end === "hidden") { document.hidden = true; h.emit("visibilitychange"); document.hidden = false; }
+      else h.canvas.emit(end, h.pointer({ clientX: 200 }));
+      assert.equal(h.el.switchPushed, false, `${resting}: ${end}`);
+      assert.equal(context.switchState(h.el), resting);
+      assert.deepEqual(h.states, [1 - resting, resting]);
+      assert.equal(h.app._momentary, null);
+      assert.equal(h.captured.size, 0);
+      assert.equal(h.scheduled(), 0);
+    }
+  }
+  const h = interactionApp("Push Switch");
+  h.canvas.emit("pointerdown", h.pointer());
+  assert.ok(h.app.rails.dragging);
+  assert.equal(!!h.el.switchPushed, false);
+});
+
+test("Push Switch supports Space/Enter and safely releases a locked or blurred hold", () => {
+  for (const key of [" ", "Enter"]) {
+    const h = interactionApp("Push Switch");
+    const button = new Element(document);
+    h.app.bindMomentaryButton(button, h.el.id);
+    const event = { key, preventDefault() {}, repeat: false };
+    button.emit("keydown", event);
+    button.emit("keydown", { ...event, repeat: true });
+    assert.equal(h.el.switchPushed, true);
+    h.el.locked = true;
+    button.emit("keyup", event);
+    assert.equal(h.el.switchPushed, false);
+    h.el.locked = false;
+    button.emit("keydown", event);
+    button.emit("blur");
+    assert.equal(h.el.switchPushed, false);
+    assert.deepEqual(h.states, [1, 0, 1, 0]);
+  }
+});
+
+test("momentary saves always contain default state while simulation sees the held state", () => {
+  for (const resting of [0, 1]) {
+    const h = interactionApp("Push Switch", { 开关: 1 - resting, 默认开关: resting });
+    const props = (doc) => JSON.parse(doc.Experiment.StatusSave).Elements[0].Properties;
+    assert.equal(h.el.properties.开关, resting);
+    h.app.startMomentary(h.el.id, 1, h.canvas);
+    assert.equal(props(h.app.experiment.toPlsave()).开关, resting);
+    assert.equal(props(h.app.experiment.toPlsave(undefined, { includeTransient: true })).开关, 1 - resting);
+    const restored = context.Experiment.fromPlsave(h.app.experiment.toPlsave());
+    assert.equal(context.switchState(restored.elements[0]), resting);
+    assert.equal(!!restored.elements[0].switchPushed, false);
+    h.app.releaseMomentary();
+    assert.equal(props(h.app.experiment.toPlsave()).开关, resting);
+  }
+});
+
+test("pole rendering changes the inner mesh and leaves imported parent transforms intact", () => {
+  for (const modelId of ["Simple Switch", "SPDT Switch", "DPDT Switch"]) {
+    const h = interactionApp(modelId);
+    const parent = { name: "Switch_Pole", rotation: { x: 9 } };
+    const pole = { name: modelId === "Simple Switch" ? "Pole" : "Switch Pole_1", isMesh: true, rotation: { set(x, y, z) { this.x = x; this.y = y; this.z = z; } } };
+    h.group.traverse = (visit) => [parent, pole].forEach(visit);
+    for (const state of modelId === "Simple Switch" ? [0, 1] : [0, 1, 2]) {
+      h.el.properties.开关 = state;
+      App.prototype.syncPole.call(h.app, h.el);
+      assert.equal(pole.rotation.x, context.poleAngle(h.el));
+      assert.equal(pole.rotation.y, 0);
+      assert.equal(pole.rotation.z, 0);
+      assert.equal(parent.rotation.x, 9);
+    }
+  }
+});
+
+
+test("a completed component drag moves position and never toggles the switch", () => {
+  const h = interactionApp("Simple Switch");
+  let point = { x: 0.2, z: 0.3 };
+  h.app.planePoint = () => point;
+  h.canvas.emit("pointerdown", h.pointer());
+  h.canvas.emit("pointermove", h.pointer({ clientX: 24 }));
+  point = { x: 0.5, z: 0.6 };
+  h.canvas.emit("pointermove", h.pointer({ clientX: 30 }));
+  h.canvas.emit("pointerup", h.pointer({ clientX: 30 }));
+  assert.equal(h.el.properties.开关, 0);
+  assert.equal(h.el.position.x, 0.3);
+  assert.equal(h.el.position.z, 0.3);
+  assert.equal(h.scheduled(), 1);
+});
+
+test("touch taps work and a second touch cancels activation and momentary holds", () => {
+  const h = interactionApp("Logic Input");
+  h.canvas.emit("pointerdown", h.pointer({ pointerType: "touch" }));
+  h.canvas.emit("pointerup", h.pointer({ pointerType: "touch" }));
+  assert.equal(h.el.properties.开关, 1);
+  for (const modelId of ["Logic Input", "Push Switch"]) {
+    const h = interactionApp(modelId);
+    if (modelId === "Push Switch") h.body.name = "Trigger";
+    h.canvas.emit("pointerdown", h.pointer({ pointerType: "touch" }));
+    h.canvas.emit("pointerdown", h.pointer({ pointerType: "touch", pointerId: 2 }));
+    h.canvas.emit("pointerup", h.pointer({ pointerType: "touch" }));
+    assert.equal(h.el.properties.开关, 0);
+    assert.equal(!!h.el.switchPushed, false);
+    assert.equal(h.app.rails.dragging, null);
+  }
 });

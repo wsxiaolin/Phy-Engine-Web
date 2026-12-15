@@ -11,6 +11,7 @@ import { setLoading } from "./loading.js";
 import { saveAutosave, loadAutosave, saveWork, listWorks, deleteWork } from "./storage.js";
 import { queryExperiments, getExperiment, toLocalDoc } from "./community.js";
 import { isPortalEmbedded, notifyPortal } from "./embed-bridge.js";
+import { applyInteraction, interactionActions, isDoubleThrow, isMomentary, isPushButtonHit, movedPastTap, pointerReleaseAction, poleAngle, switchState } from "./interactions.js";
 
 const SNAP = 0; // Unity has no grid snapping; free continuous placement.
 const TABLE_HALF_X = 0.74;
@@ -438,6 +439,11 @@ export class App {
     return document.elementFromPoint(x, y) === this.canvas;
   }
 
+  pointerInsideCanvas(x, y) {
+    const rect = this.canvas.getBoundingClientRect();
+    return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+  }
+
   bindPaletteDrag() {
     window.addEventListener("pointermove", (e) => {
       const d = this._palDrag;
@@ -552,7 +558,8 @@ export class App {
       this._activePtrs.add(e.pointerId);
       // 双指 = 捏合缩放（OrbitControls dolly）
       if (this._activePtrs.size >= 2) {
-        this.rails.dragging = null;
+        this.finishComponentPointer(null, true);
+        this.releaseMomentary();
         this._cameraDrag = null;
         this.world.controls.enabled = true;
         return;
@@ -565,7 +572,7 @@ export class App {
       this._activePtrs.delete(e.pointerId);
       this._cameraDrag = null;
       if (this._activePtrs.size === 0) this.world.controls.enabled = true;
-      this.rails.dragging = null;
+      this.finishComponentPointer(e);
       // 拖动连线收尾（Unity: 按住 pin 拖线松手落 pin）：松手点命中 pin 且
       // 非起点 → 完成接线。同 pin 松手不在此处理（留待点击语义二次取消）。
       if (this.rails.pendingWire && this._activePtrs.size === 0) {
@@ -582,9 +589,26 @@ export class App {
     el.addEventListener("pointercancel", (e) => {
       this._activePtrs.delete(e.pointerId);
       this._cameraDrag = null;
-      this.rails.dragging = null;
+      this.finishComponentPointer(e, true);
       this.world.controls.enabled = true;
       this.cancelWire();
+    });
+    el.addEventListener("lostpointercapture", (e) => this.finishComponentPointer(e, true));
+    // Mouse release can occur outside the canvas; capture also covers touch.
+    window.addEventListener("pointerup", (e) => this.finishComponentPointer(e, !this.pointerInsideCanvas(e.clientX, e.clientY)));
+    window.addEventListener("pointercancel", (e) => this.finishComponentPointer(e, true));
+    window.addEventListener("blur", () => {
+      this.finishComponentPointer(null, true);
+      this.releaseMomentary();
+      this._activePtrs.clear();
+      this._cameraDrag = null;
+      this.world.controls.enabled = true;
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        this.finishComponentPointer(null, true);
+        this.releaseMomentary();
+      }
     });
     el.addEventListener("contextmenu", (e) => e.preventDefault());
     // Unity: scroll wheel rotates the hovered/selected component in 30° steps.
@@ -719,6 +743,8 @@ export class App {
       if (g) this.rotate(typeof g === "object" ? g.userData.elementId : g);
       return false;
     }
+    if (e.button !== 0) return false;
+    if (this.rails.dragging || this._momentary) return true;
     this.setPointer(e);
 
     if (this.rails.placing) {
@@ -736,12 +762,18 @@ export class App {
     const p = this.pick();
     if (p) {
       const id = p.group.userData.elementId;
+      if (this.rails.pendingWire) return true;
       if (this.rails.selection !== id) this.select(p.group);
-      // A plain tap opens the component action summary; only dragging moves it.
-      if (this.rails.selection === id && !this.experiment.getElement(id)?.locked && !this.rails.pendingWire) {
-        this.rails.dragging = { id, moved: false };
-        const el = this.experiment.getElement(id);
-        this._dragStart = { x: el.position.x, z: el.position.z, px: e.clientX, py: e.clientY };
+      const element = this.experiment.getElement(id);
+      if (element && !element.locked) {
+        // The button surface is momentary; its base remains draggable.
+        if (isMomentary(element.modelId) && isPushButtonHit(p.hit.object, p.group)) {
+          this.startMomentary(id, e.pointerId, this.canvas);
+        } else {
+          this.rails.dragging = { id, pointerId: e.pointerId, moved: false };
+          this._dragStart = { px: e.clientX, py: e.clientY };
+          this.canvas.setPointerCapture(e.pointerId);
+        }
       }
       return true;
     }
@@ -781,14 +813,17 @@ export class App {
       }
       return;
     }
+    if (this._momentary) return;
     if (this.rails.dragging) {
       const d = this.rails.dragging;
+      if (e.pointerId !== d.pointerId) return;
       const el = this.experiment.getElement(d.id);
+      if (el?.locked) { this.finishComponentPointer(e, true); return; }
       const pt = this.planePoint();
       if (el && pt) {
         if (!d.moved) {
           // 拖拽启动阈值：按下后位移 >3px 才算拖，轻微手抖不挪元件
-          if (Math.hypot(e.clientX - this._dragStart.px, e.clientY - this._dragStart.py) <= 3) return;
+          if (!movedPastTap(this._dragStart, e)) return;
           d.moved = true;
           // 记录抓取偏移：元件跟随指针位移量，而非瞬移到指针落点
           d.offset = { x: el.position.x - pt.x, z: el.position.z - pt.z };
@@ -823,6 +858,62 @@ export class App {
       if (this.hover) setPinsVisible(this.hover, true);
     }
     if (this.rails.pendingWire) this.updateWirePreview();
+  }
+
+  finishComponentPointer(event, cancelled = false) {
+    if (this._momentary && (!event || this._momentary.pointerId === event.pointerId)) this.releaseMomentary();
+    const gesture = this.rails.dragging;
+    if (!gesture || (event && gesture.pointerId !== event.pointerId)) return;
+    this.rails.dragging = null;
+    if (this.canvas.hasPointerCapture(gesture.pointerId)) this.canvas.releasePointerCapture(gesture.pointerId);
+    const element = this.experiment.getElement(gesture.id);
+    if (!element || element.locked) return;
+    if (event && movedPastTap(this._dragStart, event)) gesture.moved = true;
+    if (gesture.moved) this.scheduleSimulate();
+    if (cancelled || !event || !this.pointerInsideCanvas(event.clientX, event.clientY)) return;
+    if (pointerReleaseAction(gesture) === "tap") this.toggleInteractive(gesture.id, "tap");
+  }
+
+  startMomentary(id, pointerId, target) {
+    if (this._momentary || !this.toggleInteractive(id, "press")) return false;
+    this._momentary = { id, pointerId, target };
+    if (pointerId != null) target.setPointerCapture(pointerId);
+    return true;
+  }
+
+  releaseMomentary() {
+    const hold = this._momentary;
+    if (!hold) return;
+    this._momentary = null;
+    this.toggleInteractive(hold.id, "release");
+    if (hold.pointerId != null && hold.target.hasPointerCapture(hold.pointerId)) hold.target.releasePointerCapture(hold.pointerId);
+  }
+
+  bindMomentaryButton(button, id) {
+    button.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      button.focus();
+      this.startMomentary(id, event.pointerId, button);
+    });
+    const release = (event) => {
+      if (this._momentary?.target === button && this._momentary.pointerId === event.pointerId) this.releaseMomentary();
+    };
+    button.addEventListener("pointerup", release);
+    button.addEventListener("pointercancel", release);
+    button.addEventListener("lostpointercapture", release);
+    button.addEventListener("blur", () => { if (this._momentary?.target === button) this.releaseMomentary(); });
+    button.addEventListener("keydown", (event) => {
+      if (![" ", "Enter"].includes(event.key)) return;
+      event.preventDefault();
+      if (!event.repeat) this.startMomentary(id, null, button);
+    });
+    button.addEventListener("keyup", (event) => {
+      if (![" ", "Enter"].includes(event.key)) return;
+      event.preventDefault();
+      if (this._momentary?.target === button) this.releaseMomentary();
+    });
   }
 
   // ---- placement -------------------------------------------------------
@@ -883,16 +974,31 @@ export class App {
     return group;
   }
 
-  // 开关拨杆姿态（GLTFLoader 后节点名为 "Pole"，原始 rotation.x=0.79 即
-  // 翘起断开位；闭合压平到 0。Unity 端由 Animator 驱动，此处按属性直达）
+  // Unity Render() writes the inner pole's local Euler angles. The outer
+  // same-named transform contains the imported model orientation and scale.
   syncPole(el, group) {
     const g = group || this.elementObjects.get(el.id);
     if (!g) return;
-    const pole = g.getObjectByName("Pole");
-    if (!pole) return;
-    const on = Number(el.properties["开关"] ?? 0) !== 0;
-    pole.rotation.x = on ? 0 : 0.79;
-    g.userData.pole = pole;
+    const angle = poleAngle(el);
+    if (angle !== null) {
+      let pole = g.userData.pole;
+      if (!pole) g.traverse((node) => {
+        if (node.isMesh && /^(Pole|Switch[ _]Pole)(?:_\d+)?$/.test(node.name)) pole = node;
+      });
+      if (pole) { pole.rotation.set(angle, 0, 0); g.userData.pole = pole; }
+    }
+    const on = switchState(el) === 1;
+    const names = el.modelId === "Air Switch" ? ["On", "Off"]
+      : el.modelId === "Push Switch" ? ["按钮-闭", "按钮-开"]
+      : el.modelId === "Logic Input" ? ["按钮-关", "按钮-开"] : null;
+    if (names) {
+      const nodes = names.map((name) => g.getObjectByName(name));
+      // Some extracted GLBs omit inactive meshes. Keep the available geometry
+      // visible until both Unity poses are present in the asset.
+      if (nodes.every((node) => node && (node.isMesh || node.children.length))) {
+        nodes.forEach((node, index) => { node.visible = index === 0 ? on : !on; });
+      }
+    }
   }
 
   // M8 电表渲染循环（Unity Render/RenderPointer 一比一）：
@@ -1238,25 +1344,28 @@ export class App {
     return true;
   }
 
-  // 可交互元件：开关类点击本体切换（Unity: 开关面板拨杆）
-  toggleInteractive(id) {
+  // Model allowlist and transitions are shared with dependency-free tests.
+  toggleInteractive(id, action = "toggle") {
     const el = this.experiment.getElement(id);
-    if (!el) return false;
-    if (/Switch|Logic Input|Spark Gap/.test(el.modelId)) {
-      const cur = Number(el.properties["开关"] ?? 0);
-      const multiPosition = ["SPDT Switch", "DPDT Switch"].includes(el.modelId);
-      el.properties["开关"] = multiPosition ? (Math.floor(cur) + 1) % 3 : cur ? 0 : 1;
-      this.syncPole(el);
-      this.syncLED(el);
-      const state = el.properties["开关"];
-      const position = ["断开", "COM-NO", "COM-NC"][state];
-      this.ui.toast(`${el.label}：${multiPosition ? position : state ? "闭合" : "断开"}`);
+    if (!applyInteraction(el, action)) return false;
+    this.syncPole(el);
+    this.syncLED(el);
+    if (isMomentary(el.modelId)) {
+      // Press/release must reach the solver even for holds shorter than the
+      // normal 120 ms edit debounce. No transient press is autosaved.
+      this.simulate(false);
+      for (const button of this.ui.componentActions.children) {
+        if (button.dataset.interaction === "hold") button.setAttribute("aria-pressed", String(!!el.switchPushed));
+      }
+    } else {
       this.scheduleSimulate();
-      if (this.ui.isSummaryOpen(id)) this.showComponentSummary(el);
-      else this.showInspector(el);
-      return true;
+      if (this.ui.isSummaryOpen(id)) {
+        const focusedAction = document.activeElement?.dataset?.interaction;
+        this.showComponentSummary(el);
+        if (focusedAction) [...this.ui.componentActions.children].find((button) => button.dataset.interaction === focusedAction)?.focus();
+      }
     }
-    return false;
+    return true;
   }
 
   showComponentSummary(el) {
@@ -1295,7 +1404,17 @@ export class App {
       button.innerHTML = icon;
       button.addEventListener("click", (event) => { event.stopPropagation(); run(); });
       actions.appendChild(button);
+      return button;
     };
+    for (const operation of interactionActions(el)) {
+      const button = action(operation.label, operation.action === "left" ? "左" : operation.action === "right" ? "右" : operation.action === "hold" ? "按住" : "切换", () => {
+        if (operation.action !== "hold") this.toggleInteractive(el.id, operation.action);
+      }, "component-action-interact");
+      button.dataset.interaction = operation.action;
+      button.setAttribute("aria-pressed", String(operation.active));
+      button.disabled = locked;
+      if (operation.action === "hold") this.bindMomentaryButton(button, el.id);
+    }
     action("删除元件", `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 3v7m4-7v7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`, () => this.deleteElement(el.id), "component-action-delete");
     action("展开详细菜单", `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M5 12h14M5 19h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="m16 16 3 3-3 3" transform="translate(0 -1)" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`, () => this.openComponentDetails(el.id), "component-action-details");
     actions.classList.remove("hidden");
@@ -1312,7 +1431,8 @@ export class App {
     const x = rect.left + (projected.x + 1) * rect.width / 2;
     const y = rect.top + (1 - projected.y) * rect.height / 2;
     this.ui.positionComponentSummary(x, y);
-    this.ui.componentActions.style.left = `${Math.max(8, Math.min(x + 14, innerWidth - 112))}px`;
+    const actionWidth = this.ui.componentActions.offsetWidth || 112;
+    this.ui.componentActions.style.left = `${Math.max(8, Math.min(x + 14, innerWidth - actionWidth - 8))}px`;
     this.ui.componentActions.style.top = `${Math.max(8, Math.min(y - 56, innerHeight - 56))}px`;
   }
 
@@ -1360,13 +1480,42 @@ export class App {
     // 电学性质：可点击编辑的参数（点击弹出数值选择对话框，对照客户端）
     const propRows = [];
     for (const [k, v] of Object.entries(el.properties)) {
-      if (["SPDT Switch", "DPDT Switch"].includes(el.modelId) && k === "开关") {
+      if (k === "开关" && interactionActions(el).some((operation) => operation.action === "toggle")) {
+        propRows.push({ type: "select", label: el.modelId === "Logic Input" ? "输入电平" : "开关", value: switchState(el),
+          options: el.modelId === "Logic Input" ? [[0, "低电平"], [1, "高电平"]] : [[0, "断开"], [1, "闭合"]], disabled: !!el.locked,
+          onChange: (value) => {
+            if (el.locked) return;
+            el.properties[k] = Number(value);
+            this.syncPole(el);
+            this.syncLED(el);
+            this.scheduleSimulate();
+          } });
+        continue;
+      }
+      if (isMomentary(el.modelId) && k === "开关") {
+        propRows.push({ type: "stat", label: "开关", value: switchState(el) });
+        continue;
+      }
+      if (isMomentary(el.modelId) && k === "默认开关") {
+        propRows.push({ type: "select", label: "默认开关", value: v, options: [[0, "断开"], [1, "闭合"]], disabled: !!el.locked,
+          onChange: (value) => {
+            if (el.locked) return;
+            el.properties[k] = Number(value);
+            el.properties["开关"] = Number(value);
+            this.syncPole(el);
+            this.scheduleSimulate();
+          } });
+        continue;
+      }
+      if (isDoubleThrow(el.modelId) && k === "开关") {
         propRows.push({
           label: "开关位置",
           value: Math.max(0, Math.min(2, Math.floor(Number(v) || 0))),
           type: "select",
-          options: [[0, "断开"], [1, "COM-NO"], [2, "COM-NC"]],
+          options: [[0, "断开"], [1, "左侧接通"], [2, "右侧接通"]],
+          disabled: !!el.locked,
           onChange: (val) => {
+            if (el.locked) return;
             el.properties[k] = Number(val);
             this.syncPole(el);
             this.scheduleSimulate();
@@ -1486,6 +1635,7 @@ export class App {
   }
 
   deleteElement(id) {
+    if (this._momentary?.id === id) this.releaseMomentary();
     const g = this.elementObjects.get(id);
     if (g) {
       this.world.scene.remove(g);
@@ -1770,7 +1920,7 @@ export class App {
     }
     const t0 = performance.now();
     try {
-      this.engine.load(JSON.stringify(sub.toPlsave()));
+      this.engine.load(JSON.stringify(sub.toPlsave(undefined, { includeTransient: true })));
       this.engine.build();
       this.engine.analyze(0);
       this.engine.digitalClk();

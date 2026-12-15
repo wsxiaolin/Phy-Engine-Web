@@ -10,6 +10,7 @@ This document describes the current web editor layout and the commands used to m
 | `web/src/embed.js` | Embed entry that reuses the standalone bootstrap |
 | `web/src/embed-bridge.js` | Same-origin portal message bridge and delegated API requests |
 | `web/src/app.js` | Editor lifecycle, pointer input, simulation controls, and UI actions |
+| `web/src/interactions.js` | Confirmed model operations, momentary state and pointer tap threshold |
 | `web/src/state.js` | Experiment model and Unity compatible `.plsave` conversion |
 | `web/src/engine.js` | WASM loading and C API adapter |
 | `web/src/catalog.js` | Asset catalogue, categories, pin layout, and supported ModelID set |
@@ -53,7 +54,7 @@ These commands are used by `.github/workflows/ci.yml`:
 ```sh
 npm ci --prefix web
 npm run build --prefix web
-node --test tools/embed_bridge.test.mjs
+node --test tools/embed_bridge.test.mjs tools/component_editor.test.mjs tools/wasm-lock.test.mjs
 node tools/smoke_test.mjs
 node tools/verify_plsave.mjs
 ```
@@ -61,6 +62,18 @@ node tools/verify_plsave.mjs
 `smoke_test.mjs` exercises a small resistor circuit through load, build, analyze, write-back, and dump. `verify_plsave.mjs` checks save compatibility and engine round trips. `embed_bridge.test.mjs` checks message origin/source validation, request ordering, snapshots, and embed autosave behavior.
 
 The browser checks named `tools/verify_*.mjs` are optional and require a Chromium executable plus Playwright. Most accept `CHROMIUM_PATH` and `UI_URL`; inspect the script before invoking it because some write screenshots or start their own local server. Browser checks are not part of the CI workflow.
+
+## Component interaction contract
+
+A body tap on Simple Switch, Air Switch or Logic Input toggles `开关` between 0 and 1. Movement greater than 3 screen pixels starts a component drag and suppresses the tap. Terminal hits keep priority over component bodies. Locked components can be selected but cannot be dragged or operated.
+
+SPDT Switch and DPDT Switch expose separate **左侧开关** and **右侧开关** buttons. Left selects state 1 or returns state 1 to neutral 0; right selects state 2 or returns state 2 to 0. A body tap selects these components without choosing a direction. Their pole angles follow the Unity `Render()` methods: SPDT states 0/1/2 use 45°/0°/-180°, and DPDT uses 45°/-180°/0°. The inner pole mesh rotates; the imported parent transform stays intact. The frontend keeps the PL `开关` values 0/1/2 in the solver payload. The pinned adapter maps each PL pin group `[0,1,2]` to primitive pins `[1,0,2]`, matching Unity's common/contact ordering. DPDT repeats that mapping for pins 3/4/5.
+
+Push Switch is momentary. Pressing its button surface or holding the **按住按钮** toolbar control inverts `默认开关`; releasing restores that default. Dragging the base moves the component. Pointer capture keeps release working outside the canvas; pointer cancellation, lost capture, window blur and page hiding also release it. Space and Enter hold the toolbar button until keyup or blur. The runtime `switchPushed` flag is separate from stored properties. Normal saves, portal snapshots and autosaves contain the resting position; only `toPlsave(undefined, { includeTransient: true })`, used for simulation, includes the held position. A Push Switch imported without `默认开关` uses its saved position as the resting default for compatibility with older Web documents.
+
+These behaviors follow `SimpleSwitch.cs`, `AirSwitch.cs`, `SPDTSwitch.cs`, `DPDTSwitch.cs`, `PushSwitch.cs`, `PushTrigger.cs` and `LogicInput.cs` in the Unity project. Spark Gap has no direct switch action in its Unity component and receives no interactive operation. This frontend batch does not change the simulation support set. The checked-in Push Switch and Logic Input GLBs contain an empty inactive button node, so their button geometry keeps the available pose; control state and Logic Input LEDs still update. Switching visible on/off meshes is enabled only when both poses contain geometry.
+
+`tools/component_editor.test.mjs` runs without browser or npm dependencies. It covers the model transitions, pole targets, real App pointer dispatch, terminal/lock guards, momentary release paths, keyboard holds and durable versus simulation snapshots.
 
 ## Portal embed contract
 
