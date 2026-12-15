@@ -1,0 +1,110 @@
+name: Circuit WASM build
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/circuit-wasm.yml'
+      - 'build/wasm/**'
+      - 'tools/build_wasm.sh'
+      - 'tools/wasm-*.mjs'
+      - 'tools/wasm-heap-views.js'
+      - 'tools/wasm-source.json'
+      - 'tools/sync-wasm.mjs'
+      - 'tools/component_editor.test.mjs'
+      - 'web/src/app.js'
+      - 'web/src/catalog.js'
+      - 'web/src/state.js'
+      - 'web/src/ui.js'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One expensive upstream compile at a time across PRs; keep at most one pending run.
+concurrency:
+  group: circuit-wasm-build-${{ github.repository_id }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Pinned engine build and electrical smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout this recipe
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 1
+          lfs: false
+          persist-credentials: false
+
+      - name: Use Node.js 24 (no npm install)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      - name: Read pinned source revisions
+        id: pins
+        run: |
+          node --input-type=module <<'NODE' >> "$GITHUB_OUTPUT"
+          import { sourcePin } from './tools/wasm-artifact.mjs';
+          const pin = sourcePin();
+          console.log(`engine_sha=${pin.engine.sha}`);
+          console.log(`emsdk_sha=${pin.emsdk.sha}`);
+          NODE
+
+      - name: Checkout pinned Phy-Engine source
+        env:
+          ENGINE_SHA: ${{ steps.pins.outputs.engine_sha }}
+        run: |
+          git init engine
+          git -C engine remote add origin https://github.com/wsxiaolin/Phy-Engine.git
+          git -C engine fetch --no-tags --depth=1 origin "$ENGINE_SHA"
+          git -C engine checkout --detach FETCH_HEAD
+          test "$(git -C engine rev-parse HEAD)" = "$ENGINE_SHA"
+          test "$(git -C engine rev-parse --show-toplevel)" = "$GITHUB_WORKSPACE/engine"
+
+      - name: Install pinned Emscripten SDK
+        env:
+          EMSDK_SHA: ${{ steps.pins.outputs.emsdk_sha }}
+          EMSDK_NOTTY: '1'
+        run: |
+          git init emsdk
+          git -C emsdk remote add origin https://github.com/emscripten-core/emsdk.git
+          git -C emsdk fetch --no-tags --depth=1 origin "$EMSDK_SHA"
+          git -C emsdk checkout --detach FETCH_HEAD
+          test "$(git -C emsdk rev-parse HEAD)" = "$EMSDK_SHA"
+          ./emsdk/emsdk install 4.0.22
+          ./emsdk/emsdk activate 4.0.22
+          source ./emsdk/emsdk_env.sh
+          em++ --version | head -n 1 | grep -F '4.0.22'
+          EMXX="$EMSDK/upstream/emscripten/em++" \
+            ./tools/build_wasm.sh "$GITHUB_WORKSPACE/engine" "$GITHUB_WORKSPACE/artifact"
+
+      - name: Smoke test just-built WebAssembly
+        env:
+          WASM_DIR: ${{ github.workspace }}/artifact
+          WASM_SMOKE_REPORT: ${{ github.workspace }}/artifact/smoke.json
+        run: node tools/wasm-smoke.mjs
+
+      - name: Check frontend 8-bit support contract
+        run: node --test tools/component_editor.test.mjs
+
+      - name: Add source and digest manifest
+        env:
+          WASM_CODE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: node tools/wasm-artifact.mjs "$GITHUB_WORKSPACE/artifact"
+
+      - name: Upload verified runtime for explicit synchronization
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: circuit-wasm-${{ github.run_attempt }}
+          path: artifact/*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

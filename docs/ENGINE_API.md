@@ -133,7 +133,7 @@ s = pl_experiment_dump(exp)                    // 前端读 Statistics 驱动 UI
 
 当前没有列入 `SUPPORTED` 的多脚器件，不应仅因 C++ 引擎存在单一 primitive 或 ModelID alias 就直接启用。它们可能需要按 Unity prefab 的真实 pin 数和顺序增加 pin map 或宏展开。启用前应至少验证 `load → build → analyze → write_back`，并核对每个 pin 的连接映射。
 
-8bit Input / 8bit Display 的前端显示和属性入口可继续开发，但当前仓库随附的 WASM 尚未包含对应的 adapter 展开。它们因此不在 `SUPPORTED` 中；后续完成并验证输入同步、采样和写回后再启用。555 Timer、传感器、多端开关、运放、Tapped Transformer/Tesla Coil 等型号仍需各自的 adapter 工作。
+8bit Input / 8bit Display 已由上游 `pe_sim` adapter 接入：Input 的 `十进制` 属性 clamp 到 0..255，经 `sync_inputs_from_pl_ec` 写入八条 `b7..b0` 输出；Display 按相同 pin 顺序读取数字输入，在 `Statistics.0..7` 写入各 bit、在 `Statistics.十进制` 写入 0..255。Frontend 在取得并提交通过真实 WASM smoke 的同步运行时后列入 `SUPPORTED`。555 Timer、传感器、多端开关、运放、Tapped Transformer/Tesla Coil 等型号仍需各自的 adapter 工作。
 
 ### 4.5 当前启用的两端 alias 元件
 

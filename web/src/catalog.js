@@ -51,7 +51,7 @@ const SUPPORTED = new Set([
   "Ground Component", "Resistor", "Basic Capacitor", "Basic Inductor",
   "Battery Source", "Simple Switch", "Push Switch", "Air Switch",
   "Transformer", "Mutual Inductor", "Rectifier",
-  "Logic Input", "Logic Output",
+  "Logic Input", "Logic Output", "8bit Input", "8bit Display",
   "Or Gate", "And Gate", "Nand Gate", "Nor Gate", "Xor Gate", "Xnor Gate",
   "Imp Gate", "Nimp Gate", "Yes Gate", "No Gate", "Schmitt Trigger",
   "Comparator", "JK Flipflop", "T Flipflop", "Real-T Flipflop", "Multiplier",

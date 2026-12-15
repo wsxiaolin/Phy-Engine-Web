@@ -74,7 +74,7 @@ When the page is embedded, standalone autosave restoration is skipped and editor
 
 The checked-in WASM and Unity derived assets are sufficient for normal web development. Rebuild them only when the corresponding upstream code or source assets change.
 
-- `tools/build_wasm.sh` builds the C++ engine from `repo/` into `build/wasm/`. It requires Emscripten SDK 4.0.22, `rg`, and Node.js. See the root README for the invocation.
+- Circuit engine updates use the pinned-source remote build and verified sync procedure in [WASM_SYNC.md](WASM_SYNC.md). `tools/build_wasm.sh` uses emsdk 4.0.22 and the pinned engine's vendored Abseil sources; `tools/sync-wasm.mjs` imports one successful, verified CI runtime and records its digest lock. No local compile or asset LFS pull is needed.
 - `tools/extract_components.py` and `tools/extract_room.py` read the local Physics-Lab Unity checkout under `unity/`. They require Python, PyYAML, and materialized Unity LFS assets.
 - After asset extraction, review `build/assets/catalog.json`, `build/assets/chips.json`, and generated geometry before committing.
 

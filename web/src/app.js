@@ -5,7 +5,7 @@ import { WireSystem } from "./wires.js";
 import { UI, formatDisplayByte } from "./ui.js";
 import { Experiment, defaultProps } from "./state.js";
 import { initEngine, Engine } from "./engine.js";
-import { byId, isSupported, WIRE_COLORS } from "./catalog.js";
+import { byId, isSupported, pinsOf, WIRE_COLORS } from "./catalog.js";
 import { METER_MODELS, MULTIMETER_MODES, expandMeters, meterStatistics, multimeterDisplay, pinWiredOf, pointerAngle } from "./meters.js";
 import { setLoading } from "./loading.js";
 import { saveAutosave, loadAutosave, saveWork, listWorks, deleteWork } from "./storage.js";
@@ -15,6 +15,13 @@ import { isPortalEmbedded, notifyPortal } from "./embed-bridge.js";
 const SNAP = 0; // Unity has no grid snapping; free continuous placement.
 const TABLE_HALF_X = 0.74;
 const TABLE_HALF_Z = 0.7;
+const DIGITAL_CIRCUIT_MODELS = new Set([
+  "Logic Input", "Logic Output", "8bit Input", "8bit Display",
+  "Or Gate", "And Gate", "Nand Gate", "Nor Gate", "Xor Gate", "Xnor Gate",
+  "Imp Gate", "Nimp Gate", "Yes Gate", "No Gate", "Schmitt Trigger",
+  "JK Flipflop", "T Flipflop", "Real-T Flipflop", "Multiplier", "D Flipflop",
+  "Half Adder", "Full Adder", "Half Subtractor", "Full Subtractor", "Counter", "Random Generator",
+]);
 
 const snap = (v) => (SNAP > 0 ? Math.round(v / SNAP) * SNAP : v);
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -1693,14 +1700,61 @@ export class App {
     sub.wires = meterInfo.wires;
     // 引擎 build_netlist_from_wires 不做自动接地：无参考地的环路 MNA 奇异，
     // analyze 必失败（Unity 自己的求解器无此限制）。在发给引擎的 payload 里
-    // 注入一个幽灵 Ground Component（只影响仿真，不进用户文档/存档）：
-    // 优先接第一块电池的负极（PL Pin 2 = 索引 1），无电池则接首个元件 pin0。
+    // 注入一个幽灵 Ground Component（只影响仿真，不进用户文档/存档）。
     // 用户自己放了接地的则不注入。
     const hasUserGround = sub.elements.some((e) => e.modelId === "Ground Component");
-    if (!hasUserGround) {
-      const bat = sub.elements.find((e) => ["Battery Source", "Student Source"].includes(e.modelId));
-      const host = bat || sub.elements[0];
-      const hostPin = bat ? 1 : 0;
+    // Byte/digital-only circuits are purely digital and do not need an MNA
+    // analog reference. A synthetic ground must never be wired to a digital
+    // pin (for 8bit Input this is the b7 lane).
+    const noAnalogModels = sub.elements.every((e) => DIGITAL_CIRCUIT_MODELS.has(e.modelId));
+    if (!hasUserGround && !noAnalogModels) {
+      // Select a pin from a true analog host, never the hybrid Comparator.
+      // Also avoid any analog pin whose wired net includes a digital pin.
+      const parents = new Map();
+      const rootOf = (node) => {
+        if (!parents.has(node)) parents.set(node, node);
+        let root = node;
+        while (parents.get(root) !== root) root = parents.get(root);
+        let current = node;
+        while (parents.get(current) !== root) {
+          const next = parents.get(current);
+          parents.set(current, root);
+          current = next;
+        }
+        return root;
+      };
+      for (const w of sub.wires) {
+        const a = `${w.source}:${w.sourcePin}`;
+        const b = `${w.target}:${w.targetPin}`;
+        parents.set(rootOf(a), rootOf(b));
+      }
+      const digitalNets = new Set();
+      for (const el of sub.elements) {
+        if (!DIGITAL_CIRCUIT_MODELS.has(el.modelId)) continue;
+        for (let pin = 0; pin < pinsOf(el.modelId).length; pin++) digitalNets.add(rootOf(`${el.id}:${pin}`));
+      }
+      const safeAnalogPin = (element, pins) => {
+        for (let pin = 0; pin < pins.length; pin++) {
+          if (!digitalNets.has(rootOf(`${element.id}:${pin}`))) return pin;
+        }
+        return -1;
+      };
+      const battery = sub.elements.find((e) => ["Battery Source", "Student Source"].includes(e.modelId));
+      const batteryPin = battery && !digitalNets.has(rootOf(`${battery.id}:1`)) ? 1 : -1;
+      let host = batteryPin >= 0 ? battery : null;
+      let hostPin = batteryPin;
+      if (!host) {
+        for (const candidate of sub.elements) {
+          if (DIGITAL_CIRCUIT_MODELS.has(candidate.modelId) || candidate.modelId === "Comparator") continue;
+          const pin = safeAnalogPin(candidate, pinsOf(candidate.modelId));
+          if (pin >= 0) { host = candidate; hostPin = pin; break; }
+        }
+      }
+      if (!host) {
+        this.lastSimError = "无法安全选择模拟接地点：请给模拟支路添加独立接地，避免短接数字总线";
+        if (verbose) this.ui.toast(this.lastSimError);
+        return;
+      }
       const g = {
         id: "__ground__",
         modelId: "Ground Component",

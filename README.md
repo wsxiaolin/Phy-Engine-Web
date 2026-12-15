@@ -56,15 +56,14 @@ Browser interaction checks are in `tools/verify_*.mjs`. They require a Chromium 
 
 Normal frontend work uses the checked-in WASM and assets. Rebuild them only when changing the C++ Phy-Engine or the Unity source assets.
 
-To rebuild the engine, clone `NetLogo-Mobile/Phy-Engine` into `repo/`, install Emscripten SDK 4.0.22 and `ripgrep`, then run:
+To update the circuit runtime, change the full upstream SHA in [`tools/wasm-source.json`](tools/wasm-source.json), let the **Circuit WASM build** PR workflow build and electrically test it with emsdk 4.0.22, then synchronize that successful run:
 
 ```sh
-EM_CONFIG=/path/to/emsdk/upstream/emscripten/.emscripten \
-EMXX=/path/to/emsdk/upstream/emscripten/em++ \
-  ./tools/build_wasm.sh
+node tools/sync-wasm.mjs --run RUN_ID
+node tools/sync-wasm.mjs --check
 ```
 
-The script writes `build/wasm/phy_engine.js` and `build/wasm/phy_engine.wasm`. The checked-in `build/wasm` artifacts are the runtime used by the frontend.
+Commit both files in `build/wasm/` and `wasm-lock.json`; the WASM stays in Git LFS. Production uses these committed files, not the temporary Actions artifact. See [WASM_SYNC.md](docs/WASM_SYNC.md) for the source/digest checks, `gh api` fallback, and reproducible remote rebuild procedure.
 
 Asset extraction reads a local Physics-Lab 2.0 checkout in `unity/`. From the repository root, clone it and materialize its LFS files, then install Python and PyYAML and run the relevant extractor:
 
