@@ -257,7 +257,7 @@ test("8bit models are enabled only with the checked-in adapter-verified runtime"
 });
 
 // Interaction tests use the real App input router with only rendering stubbed.
-function interactionApp(modelId, properties = { 开关: 0 }) {
+function interactionApp(modelId, properties = { 开关: 0 }, { inspectorOpen = false, summaryOpen = false } = {}) {
   const app = Object.create(App.prototype);
   const experiment = new context.Experiment();
   const el = experiment.addElement({ modelId, identifier: "switch", label: modelId, position: { x: 0, y: 0, z: 0 }, properties });
@@ -275,7 +275,19 @@ function interactionApp(modelId, properties = { 开关: 0 }) {
   app.experiment = experiment;
   app.elementObjects = new Map([[el.id, group]]);
   app.rails = { selection: el.id, dragging: null, placing: null, pendingWire: null };
-  app.ui = { componentActions: new Element(document), isSummaryOpen: () => false };
+  const inspector = new Element(document);
+  inspector.classList.add("hidden");
+  if (inspectorOpen) inspector.classList.remove("hidden");
+  let summaryRefreshes = 0;
+  let inspectorRefreshes = 0;
+  app.ui = {
+    componentActions: new Element(document),
+    inspector,
+    isSummaryOpen: () => summaryOpen,
+    showComponentSummary() { summaryRefreshes++; },
+  };
+  app.showInspector = () => { inspectorRefreshes++; };
+  app.showComponentSummary = () => { summaryRefreshes++; };
   app.setPointer = () => {};
   app.pickPin = () => null;
   app.pick = () => ({ group, hit: { object: body } });
@@ -294,7 +306,12 @@ function interactionApp(modelId, properties = { 开关: 0 }) {
   app.bindPointer();
   const emit = (name, event = {}) => { for (const callback of listeners[name] ?? []) callback(event); };
   const pointer = (more = {}) => ({ pointerId: 1, pointerType: "mouse", button: 0, clientX: 20, clientY: 20, preventDefault() {}, stopPropagation() {}, ...more });
-  return { app, el, canvas, group, body, states, captured, emit, pointer, scheduled: () => scheduled };
+  return {
+    app, el, canvas, group, body, states, captured, emit, pointer,
+    scheduled: () => scheduled,
+    summaryRefreshes: () => summaryRefreshes,
+    inspectorRefreshes: () => inspectorRefreshes,
+  };
 }
 
 test("confirmed binary models toggle exact properties and unrelated models have no action", () => {
@@ -497,4 +514,79 @@ test("touch taps work and a second touch cancels activation and momentary holds"
     assert.equal(!!h.el.switchPushed, false);
     assert.equal(h.app.rails.dragging, null);
   }
+});
+
+test("Logic Input keeps its only available OFF mesh visible when the ON mesh is absent", () => {
+  const bytes = readFileSync(new URL("../build/assets/components/Logic_Input.glb", import.meta.url));
+  assert.equal(bytes.readUInt32LE(0), 0x46546c67, "Logic Input GLB must be materialized");
+  const jsonLength = bytes.readUInt32LE(12);
+  const asset = JSON.parse(bytes.subarray(20, 20 + jsonLength).toString("utf8"));
+  const makeNode = (index) => {
+    const sourceNode = asset.nodes[index];
+    const node = {
+      name: sourceNode.name || "",
+      isMesh: sourceNode.mesh !== undefined,
+      visible: true,
+      children: (sourceNode.children || []).map(makeNode),
+      traverse(visit) { visit(this); this.children.forEach((child) => child.traverse(visit)); },
+    };
+    return node;
+  };
+  const scene = asset.scenes[asset.scene || 0];
+  const roots = scene.nodes.map(makeNode);
+  const group = {
+    children: roots,
+    getObjectByName(name) {
+      let found = null;
+      const visit = (node) => { if (!found && node.name === name) found = node; };
+      roots.forEach((root) => root.traverse(visit));
+      return found;
+    },
+  };
+  const onButton = group.getObjectByName("按钮-开");
+  const offButton = group.getObjectByName("按钮-关");
+  assert.ok(onButton);
+  assert.ok(offButton);
+  assert.equal(onButton.isMesh, false);
+  assert.equal(offButton.isMesh, true);
+  for (const active of [true, false]) {
+    assert.equal(context.setPosePairVisibility(group, "按钮-开", "按钮-关", active), false);
+    assert.equal(offButton.visible, true);
+  }
+  assert.match(source("app.js"), /if \(input\) setPosePairVisibility\(g, "按钮-开", "按钮-关", on\)/);
+  const onMesh = { name: "按钮-开", isMesh: true, visible: true, traverse(visit) { visit(this); } };
+  group.getObjectByName = (name) => ({ "按钮-开": onMesh, "按钮-关": offButton })[name];
+  assert.equal(context.setPosePairVisibility(group, "按钮-开", "按钮-关", true), true);
+  assert.equal(onMesh.visible, true);
+  assert.equal(offButton.visible, false);
+  assert.equal(context.setPosePairVisibility(group, "按钮-开", "按钮-关", false), true);
+  assert.equal(onMesh.visible, false);
+  assert.equal(offButton.visible, true);
+});
+
+test("interactions refresh details and preserve the summary hold control during a press", () => {
+  for (const modelId of ["Simple Switch", "Air Switch", "Logic Input"]) {
+    const detail = interactionApp(modelId, { 开关: 0 }, { inspectorOpen: true });
+    assert.equal(detail.app.toggleInteractive(detail.el.id), true);
+    assert.equal(detail.inspectorRefreshes(), 1);
+    assert.equal(detail.summaryRefreshes(), 0);
+
+    const summary = interactionApp(modelId, { 开关: 0 }, { summaryOpen: true });
+    assert.equal(summary.app.toggleInteractive(summary.el.id), true);
+    assert.equal(summary.inspectorRefreshes(), 0);
+    assert.equal(summary.summaryRefreshes(), 1);
+  }
+
+  const detail = interactionApp("Push Switch", { 开关: 0, 默认开关: 0 }, { inspectorOpen: true });
+  detail.app.toggleInteractive(detail.el.id, "press");
+  detail.app.toggleInteractive(detail.el.id, "release");
+  assert.equal(detail.inspectorRefreshes(), 2);
+  assert.equal(detail.summaryRefreshes(), 0);
+
+  const summary = interactionApp("Push Switch", { 开关: 0, 默认开关: 0 }, { summaryOpen: true });
+  summary.app.toggleInteractive(summary.el.id, "press");
+  summary.app.toggleInteractive(summary.el.id, "release");
+  assert.equal(summary.summaryRefreshes(), 0);
+  assert.equal(summary.inspectorRefreshes(), 0);
+  assert.equal(summary.el.switchPushed, false);
 });

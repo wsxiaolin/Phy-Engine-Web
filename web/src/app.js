@@ -11,7 +11,7 @@ import { setLoading } from "./loading.js";
 import { saveAutosave, loadAutosave, saveWork, listWorks, deleteWork } from "./storage.js";
 import { queryExperiments, getExperiment, toLocalDoc } from "./community.js";
 import { isPortalEmbedded, notifyPortal } from "./embed-bridge.js";
-import { applyInteraction, interactionActions, isDoubleThrow, isMomentary, isPushButtonHit, movedPastTap, pointerReleaseAction, poleAngle, switchState } from "./interactions.js";
+import { applyInteraction, interactionActions, isDoubleThrow, isMomentary, isPushButtonHit, movedPastTap, pointerReleaseAction, poleAngle, setPosePairVisibility, switchState } from "./interactions.js";
 
 const SNAP = 0; // Unity has no grid snapping; free continuous placement.
 const TABLE_HALF_X = 0.74;
@@ -989,16 +989,8 @@ export class App {
     }
     const on = switchState(el) === 1;
     const names = el.modelId === "Air Switch" ? ["On", "Off"]
-      : el.modelId === "Push Switch" ? ["按钮-闭", "按钮-开"]
-      : el.modelId === "Logic Input" ? ["按钮-关", "按钮-开"] : null;
-    if (names) {
-      const nodes = names.map((name) => g.getObjectByName(name));
-      // Some extracted GLBs omit inactive meshes. Keep the available geometry
-      // visible until both Unity poses are present in the asset.
-      if (nodes.every((node) => node && (node.isMesh || node.children.length))) {
-        nodes.forEach((node, index) => { node.visible = index === 0 ? on : !on; });
-      }
-    }
+      : el.modelId === "Push Switch" ? ["按钮-闭", "按钮-开"] : null;
+    if (names) setPosePairVisibility(g, names[0], names[1], on);
   }
 
   // M8 电表渲染循环（Unity Render/RenderPointer 一比一）：
@@ -1235,13 +1227,9 @@ export class App {
         }
       }
     }
-  // Logic Input 按钮互切（Unity LogicInput.Render: SwitchOn/SwitchOff SetActive）
-    if (input) {
-      const onBtn = g.getObjectByName("按钮-开");
-      const offBtn = g.getObjectByName("按钮-关");
-      if (onBtn) onBtn.visible = on;
-      if (offBtn) offBtn.visible = !on;
-    }
+    // Logic Input's checked-in GLB currently has only the OFF button mesh.
+    // Do not hide it when switching high; only toggle when both poses exist.
+    if (input) setPosePairVisibility(g, "按钮-开", "按钮-关", on);
     // LightHalo 光晕（Luminosity=1 → intensity 2；m_Range=0.05，
     // 位置=GLB「Point Light」节点世界位，即 Unity LightHalo 局部 (5,0,0)）
     let halo = g.userData.ledHalo;
@@ -1344,6 +1332,21 @@ export class App {
     return true;
   }
 
+  // Refresh whichever component view is currently open after its state changes.
+  refreshInteractionView(el) {
+    if (this.ui.isSummaryOpen(el.id)) {
+      // Keep the captured hold button mounted until pointerup/keyup releases it.
+      if (isMomentary(el.modelId)) return;
+      const focusedAction = document.activeElement?.dataset?.interaction;
+      this.showComponentSummary(el);
+      if (focusedAction) [...this.ui.componentActions.children].find((button) => button.dataset.interaction === focusedAction)?.focus();
+      return;
+    }
+    if (this.rails.selection === el.id && this.ui.inspector && !this.ui.inspector.classList.contains("hidden")) {
+      this.showInspector(el);
+    }
+  }
+
   // Model allowlist and transitions are shared with dependency-free tests.
   toggleInteractive(id, action = "toggle") {
     const el = this.experiment.getElement(id);
@@ -1357,13 +1360,10 @@ export class App {
       for (const button of this.ui.componentActions.children) {
         if (button.dataset.interaction === "hold") button.setAttribute("aria-pressed", String(!!el.switchPushed));
       }
+      this.refreshInteractionView(el);
     } else {
       this.scheduleSimulate();
-      if (this.ui.isSummaryOpen(id)) {
-        const focusedAction = document.activeElement?.dataset?.interaction;
-        this.showComponentSummary(el);
-        if (focusedAction) [...this.ui.componentActions.children].find((button) => button.dataset.interaction === focusedAction)?.focus();
-      }
+      this.refreshInteractionView(el);
     }
     return true;
   }

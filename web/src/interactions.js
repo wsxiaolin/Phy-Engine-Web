@@ -74,6 +74,21 @@ export function interactionProperties(element, includeTransient = false) {
   };
 }
 
+export function setPosePairVisibility(group, activeName, inactiveName, active) {
+  if (!group) return false;
+  const nodes = [activeName, inactiveName].map((name) => group.getObjectByName(name));
+  const hasMesh = (node) => {
+    if (!node) return false;
+    let found = !!node.isMesh;
+    node.traverse?.((child) => { if (child.isMesh) found = true; });
+    return found;
+  };
+  if (!nodes.every(hasMesh)) return false;
+  nodes[0].visible = !!active;
+  nodes[1].visible = !active;
+  return true;
+}
+
 export function pointerReleaseAction(gesture) {
   if (!gesture) return null;
   return gesture.moved ? "drag" : "tap";
