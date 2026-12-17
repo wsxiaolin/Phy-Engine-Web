@@ -1,3 +1,5 @@
+import { interactionProperties } from "./interactions.js";
+
 // Experiment document: the same Elements/Wires structure stored in a .plsave
 // (Unity-compatible JSON). The frontend owns this and hands it to the engine.
 
@@ -18,7 +20,7 @@ const DEFAULT_PROPS = {
   "Spark Gap": { 开关: 0 },
   "Multimeter": { 状态: 0 },
   "Simple Switch": { 开关: 0 },
-  "Push Switch": { 开关: 0 },
+  "Push Switch": { 开关: 0, 默认开关: 0 },
   "Air Switch": { 开关: 0 },
   "Transformer": { 输入电压: 10, 输出电压: 5 },
   "Mutual Inductor": { 电感1: 0.001, 电感2: 0.001, 耦合系数: 0.5 },
@@ -72,6 +74,7 @@ export class Experiment {
       broken,
       locked,
     };
+    el.properties = interactionProperties(el);
     this.elements.push(el);
     return el;
   }
@@ -109,7 +112,7 @@ export class Experiment {
   // 前端内部 rotY 用弧度，此处转换。
   // 引擎 experiment::create(circuit) 相机默认（physicslab.h:778-782）：
   // Mode 0 / Distance 2.7 / VisionCenter {0,-0.45,1.08} / TargetRotation {50,0,0}。
-  toPlsave(camera = { Mode: 0, Distance: 2.7, VisionCenter: "0,-0.45,1.08", TargetRotation: "50,0,0" }) {
+  toPlsave(camera = { Mode: 0, Distance: 2.7, VisionCenter: "0,-0.45,1.08", TargetRotation: "50,0,0" }, { includeTransient = false } = {}) {
     const deg = (rad) => +((rad * 180) / Math.PI).toFixed(4);
     const StatusSave = {
       SimulationSpeed: 1,
@@ -119,7 +122,7 @@ export class Experiment {
         Label: e.label,
         Position: `${e.position.x},${e.position.y},${e.position.z}`,
         Rotation: `0,${deg(e.rotY || 0)},0`,
-        Properties: e.properties,
+        Properties: interactionProperties(e, includeTransient),
         Statistics: e.statistics,
         IsBroken: e.broken,
         // 引擎 element 构造器同款字段（physicslab.h element::create 数据模板），
