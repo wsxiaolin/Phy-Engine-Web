@@ -471,6 +471,7 @@ export class UI {
           sel.appendChild(o);
         }
         sel.value = String(row.value);
+        sel.disabled = !!row.disabled;
         sel.addEventListener("change", () => row.onChange(sel.value));
         r.append(label, sel);
       } else {
