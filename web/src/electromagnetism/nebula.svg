@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1200" preserveAspectRatio="xMidYMid slice">
+<!-- Original procedural illustration. No Unity textures or screenshot pixels. -->
+<defs>
+ <filter id="cloud" x="-25%" y="-40%" width="150%" height="180%"><feTurbulence type="fractalNoise" baseFrequency=".003 .004" numOctaves="5" seed="41" result="noise"/><feDisplacementMap in="SourceGraphic" in2="noise" scale="250" xChannelSelector="R" yChannelSelector="B"/><feGaussianBlur stdDeviation="16"/></filter>
+ <filter id="smoke" x="-30%" y="-50%" width="160%" height="200%"><feTurbulence baseFrequency=".006 .004" numOctaves="4" seed="13" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="145" xChannelSelector="R" yChannelSelector="G"/><feGaussianBlur stdDeviation="11"/></filter>
+ <filter id="grain"><feTurbulence type="fractalNoise" baseFrequency=".13" numOctaves="3" seed="9"/><feColorMatrix type="saturate" values="0"/><feComponentTransfer><feFuncA type="linear" slope=".14"/></feComponentTransfer></filter>
+ <radialGradient id="shade"><stop offset="45%" stop-color="#09030d" stop-opacity="0"/><stop offset="100%" stop-color="#06040c" stop-opacity=".5"/></radialGradient>
+</defs>
+<path fill="#230a26" d="M0 0h1920v1200H0z"/>
+<g filter="url(#cloud)" fill="none" stroke-linecap="round">
+ <path stroke="#76176d" stroke-width="185" opacity=".56" d="M-150 520C180 370 270 800 470 635S780 370 995 575 1310 640 1450 510s290-30 500 185"/>
+ <path stroke="#337588" stroke-width="145" opacity=".55" d="M-90 360C230 445 215 1010 475 1050S650 690 740 730s125 290 365 255 90-590 260-650S1585 60 1460-120"/>
+ <path stroke="#bd7538" stroke-width="115" opacity=".57" d="M-100 5c300 120 350 170 425 450s245 245 365 17 220-235 335-85 45 125 390 100 345 70 625 180"/>
+ <path stroke="#077898" stroke-width="75" opacity=".57" d="M-120 520c185-75 275 40 310 120s150 130 105 330 290 170 380-160 185 55 290 110 75-400 250-465 160-230 235-540"/>
+</g>
+<g filter="url(#smoke)" fill="none" stroke-linecap="round">
+ <path stroke="#bf873c" stroke-width="65" opacity=".45" d="M610 670c140-100 160-325 260-287s50 130 195 50 245 45 215 145"/>
+ <path stroke="#9b1998" stroke-width="85" opacity=".45" d="M60 680c150-190 350 195 520 30s130-170 290-70 210 100 290-45"/>
+ <path stroke="#32aac6" stroke-width="72" opacity=".44" d="M460 1200c-95-265 165-225 230-320s-60-190 95-135 245-45 210-135M1360-100c-20 250-180 200-130 350s-55 150-90 240"/>
+</g>
+<path fill="white" opacity=".1" filter="url(#grain)" d="M0 0h1920v1200H0z"/>
+<path fill="url(#shade)" d="M0 0h1920v1200H0z"/>
+</svg>

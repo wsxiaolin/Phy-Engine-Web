@@ -1,652 +1,396 @@
 import "./electromagnet.css";
 import { initElectromagnetismEngine } from "./electromagnetism/engine.js";
 import { canvasKeyAction } from "./electromagnetism/canvas-keyboard.js";
-import { MAX_MAGNETS, MAX_OBJECTS, MODELS, buildRequest, clampPosition, createObject, createViewport, directionVector } from "./electromagnetism/scene.js";
+import { MAX_MAGNETS, MAX_OBJECTS, MODELS, WORLD, clampPosition, directionVector } from "./electromagnetism/scene.js";
+import { CLIENT_LABELS, DEFAULT_SETTINGS, buildClientRequest, createClientObject, forceOnBody, kineticEnergy, sourceMassDisplay, stepClient } from "./electromagnetism/client-scene.js";
 
-const canvas = document.querySelector("#field-canvas");
-const ctx = canvas.getContext("2d", { alpha: false });
-const status = document.querySelector("#status");
-const startButton = document.querySelector("#start-engine");
-const objectList = document.querySelector("#object-list");
-const objectFields = document.querySelector("#charge-fields");
-const chargeDescription = document.querySelector("#charge-description");
-const chargeForm = document.querySelector("#charge-form");
-const probeReadout = document.querySelector("#probe-readout");
-const selectedReadout = document.querySelector("#selected-readout");
-const positionLabel = document.querySelector("#probe-position");
-
-let objects = [
-  createObject(1, "positive", [-0.78, 0, 0]),
-  createObject(2, "negative", [0.78, 0, 0]),
-  createObject(3, "positive-test", [0, 0, 0.64]),
-  createObject(4, "magnet", [0.18, 0, -0.38]),
-  createObject(5, "compass", [-0.92, 0, -0.62]),
-];
-objects[4].angleDegrees = 0;
-let nextObjectId = 6;
-let selectedId = 5;
-let activeTool = "select";
-let probePosition = [0, 0, 0];
-let viewport = createViewport(720, 480);
+const $ = (selector) => document.querySelector(selector);
+const canvas = $("#field-canvas");
+const ctx = canvas.getContext("2d");
+const scene = $("#scene");
+const laboratory = $("#laboratory");
+const status = $("#status");
+const settings = { ...DEFAULT_SETTINGS };
+const state = { objects: [], nextId: 1, selectedId: null, activeTool: "select", probe: [0, 0, 0], paused: false, rate: 1, time: 0, accumulator: 0, draggedId: null, plot: "speed", plotBodyId: null, showProbe: false };
 let engine = null;
+let enginePromise = null;
 let lastResult = null;
-let solveTimer = 0;
-let solveRevision = 0;
-let draggingId = null;
-let cssWidth = 720;
-let cssHeight = 480;
+let fieldDirty = true;
+let nextFieldFrame = 0;
+let statusTimer;
+let width = 1920;
+let height = 1200;
+let scale = 600;
+let uiScale = 1;
 let pixelRatio = 1;
+let previousFrame;
+const texture = new Image();
+texture.src = new URL("./electromagnetism/surface.svg", import.meta.url).href;
+texture.addEventListener("load", render);
+const point = ([x, , z]) => [width / 2 + x * scale, height / 2 - z * scale];
+const world = (x, y) => [(x - width / 2) / scale, 0, (height / 2 - y) / scale];
+const selected = () => state.objects.find((object) => object.id === state.selectedId);
+const selectedUniform = () => typeof state.selectedId === "string" ? state.selectedId : null;
+const icon = (name, className = "") => `<svg class="${className}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 
-function currentSettings() {
-  return {
-    quality: document.querySelector("#quality").value,
-    integrator: document.querySelector("#integrator").value,
-    electricEnabled: document.querySelector("#uniform-e").checked,
-    electricStrength: Number(document.querySelector("#electric-strength").value),
-    electricAngle: Number(document.querySelector("#electric-angle").value),
-    magneticEnabled: document.querySelector("#uniform-b").checked,
-    magneticStrength: Number(document.querySelector("#magnetic-strength").value),
-    magneticDirection: Number(document.querySelector("#magnetic-direction").value),
-    showElectric: document.querySelector("#show-electric").checked,
-    showMagnetic: document.querySelector("#show-magnetic").checked,
-    showLines: document.querySelector("#show-lines").checked,
-    showForces: document.querySelector("#show-forces").checked,
-  };
-}
-
-function say(message, isError = false) {
+function say(message, error = false) {
   status.textContent = message;
-  status.dataset.error = isError ? "true" : "false";
+  status.dataset.error = String(error);
+  status.classList.add("visible");
+  clearTimeout(statusTimer);
+  statusTimer = setTimeout(() => status.classList.remove("visible"), error ? 8000 : 3500);
 }
-
-function formatNumber(value) {
-  return Number.isFinite(value) ? value.toExponential(3) : "—";
+function format(value, unit, prefixes = [[1, ""]]) {
+  if (!Number.isFinite(value)) return { value: "未定义", unit };
+  const [factor, prefix] = prefixes.find(([factor]) => Math.abs(value) >= factor) ?? prefixes.at(-1);
+  return { value: value === 0 ? "0" : Number((value / factor).toPrecision(3)).toString(), unit: `${prefix}${unit}` };
 }
-
-function formatVector(vector, unit) {
-  return `(${vector.map(formatNumber).join(", ")}) ${unit}`;
+const speedFormat = (value) => format(value, "m/s", [[1, ""], [.01, "c"], [.001, "m"]]);
+const energyFormat = (value) => format(value, "J", [[1, ""], [1e-3, "m"], [1e-6, "µ"], [1e-9, "n"], [1e-12, "p"]]);
+const display = (formatted) => `<span>${formatted.value}</span><span class="unit">${formatted.unit}</span>`;
+function closeMenus() { for (const id of ["speed", "experiment"]) $(`#${id}-menu`).hidden = true; $("#speed-button").setAttribute("aria-expanded", "false"); $("#menu-button").setAttribute("aria-expanded", "false"); }
+function setTray(open) { $("#tool-tray").hidden = !open; $("#add-button").setAttribute("aria-expanded", String(open)); }
+function setPlot(open, kind = state.plot) {
+  state.plot = kind;
+  if (open && selected()) state.plotBodyId = selected().id;
+  $("#plot-panel").hidden = !open;
+  laboratory.classList.toggle("has-plot", open);
+  const name = kind === "speed" ? "速度-时间" : "动能-时间";
+  $("#plot-kind").textContent = name; $("#plot-series").textContent = name;
+  $("#motion-plot").setAttribute("aria-label", `${name}实测曲线`);
+  renderPlot();
 }
-
-function setReadout(element, rows) {
-  element.replaceChildren(...rows.flatMap(([label, value]) => {
-    const term = document.createElement("dt");
-    const detail = document.createElement("dd");
-    term.textContent = label;
-    detail.textContent = value;
-    return [term, detail];
-  }));
-}
-
-function selectedObject() {
-  return objects.find((charge) => charge.id === selectedId) ?? null;
-}
-
-function updateObjectControls() {
-  const current = selectedObject();
-  objectList.replaceChildren(new Option("未选择", ""));
-  for (const object of objects) {
-    const option = new Option(`${MODELS[object.type].label} #${object.id}`, String(object.id));
-    option.selected = object.id === selectedId;
-    objectList.add(option);
+function setTab(category, focus = false) {
+  for (const id of ["electrostatic", "magnetostatic"]) {
+    const active = id === category;
+    $(`#${id}-tab`).setAttribute("aria-selected", String(active));
+    $(`#${id}-tab`).tabIndex = active ? 0 : -1;
+    $(`#${id}-tools`).hidden = !active;
   }
-  objectList.value = current ? String(current.id) : "";
-  objectFields.disabled = !current;
-  for (const [id, kind] of [["charge-editor", "charge"], ["magnet-editor", "barMagnet"], ["compass-editor", "compass"]]) {
-    const editor = document.querySelector(`#${id}`);
-    const enabled = Boolean(current && MODELS[current.type].kind === kind);
-    editor.hidden = !enabled;
-    for (const input of editor.querySelectorAll("input")) input.disabled = !enabled;
-  }
-  if (!current) {
-    chargeDescription.textContent = "选择对象查看 SI 数值和引擎计算结果。";
-    return;
-  }
-  const model = MODELS[current.type];
-  chargeDescription.textContent = model.kind === "charge"
-    ? `${model.label} · q = ${formatNumber(model.chargeC)} C · ID ${current.id}`
-    : `${model.label} · θ = ${current.angleDegrees.toFixed(1)}° · m = ${formatNumber(current.strengthAm2)} A·m²`;
-  document.querySelector("#charge-x").value = current.position[0];
-  document.querySelector("#charge-z").value = current.position[2];
-  if (model.kind === "charge") {
-    document.querySelector("#velocity-x").value = current.velocity[0];
-    document.querySelector("#velocity-z").value = current.velocity[2];
-  } else if (model.kind === "barMagnet") {
-    document.querySelector("#magnet-angle").value = current.angleDegrees;
-    document.querySelector("#magnet-length").value = current.lengthM;
-    document.querySelector("#magnet-strength").value = current.strengthAm2;
-  } else {
-    document.querySelector("#compass-angle").value = current.angleDegrees;
-    document.querySelector("#compass-strength").value = current.strengthAm2;
-  }
+  if (focus) $(`#${category}-tab`).focus();
 }
-
-function toCanvas(point) {
-  return viewport.toCanvas(point);
-}
-
-function drawGrid() {
-  const { width, height } = { width: cssWidth, height: cssHeight };
-  ctx.fillStyle = "#0c1728";
-  ctx.fillRect(0, 0, width, height);
-  const left = viewport.toWorld(0, 0)[0];
-  const right = viewport.toWorld(width, 0)[0];
-  const top = viewport.toWorld(0, 0)[2];
-  const bottom = viewport.toWorld(0, height)[2];
-  const firstX = Math.ceil(left * 2) / 2;
-  const lastX = Math.floor(right * 2) / 2;
-  const firstZ = Math.ceil(bottom * 2) / 2;
-  const lastZ = Math.floor(top * 2) / 2;
-  ctx.lineWidth = 1;
-  for (let x = firstX; x <= lastX; x += 0.5) {
-    const [px] = toCanvas([x, 0, 0]);
-    ctx.strokeStyle = Math.abs(x - Math.round(x)) < 1e-6 ? "#20334d" : "#172840";
-    ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, height); ctx.stroke();
-    if (Math.abs(x - Math.round(x)) < 1e-6) {
-      ctx.fillStyle = "#7890ad"; ctx.font = "11px ui-monospace,monospace";
-      ctx.fillText(`${x} m`, px + 4, Math.max(14, height / 2 + 15));
-    }
-  }
-  for (let z = firstZ; z <= lastZ; z += 0.5) {
-    const [, py] = toCanvas([0, 0, z]);
-    ctx.strokeStyle = Math.abs(z - Math.round(z)) < 1e-6 ? "#20334d" : "#172840";
-    ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(width, py); ctx.stroke();
-    if (Math.abs(z - Math.round(z)) < 1e-6 && z !== 0) {
-      ctx.fillStyle = "#7890ad"; ctx.font = "11px ui-monospace,monospace";
-      ctx.fillText(`${z} m`, Math.max(4, width / 2 + 5), py - 4);
-    }
-  }
-  const [originX, originY] = toCanvas([0, 0, 0]);
-  ctx.strokeStyle = "#627a99"; ctx.lineWidth = 1.5;
-  ctx.beginPath(); ctx.moveTo(0, originY); ctx.lineTo(width, originY); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(originX, 0); ctx.lineTo(originX, height); ctx.stroke();
-  ctx.fillStyle = "#a6b8d0"; ctx.font = "12px system-ui";
-  ctx.fillText("+X", width - 28, originY - 8);
-  ctx.fillText("+Z", originX + 7, 16);
-}
-
-function drawArrow(point, vector, color, maxMagnitude, minimumLength = 5, maximumLength = 18) {
-  const magnitude = Math.hypot(vector[0], vector[1]);
-  if (!(magnitude > 0) || !Number.isFinite(magnitude)) return;
-  const [x, y] = toCanvas(point);
-  const length = minimumLength + (maximumLength - minimumLength)
-    * Math.sqrt(Math.min(1, magnitude / Math.max(maxMagnitude, 1e-300)));
-  const ux = vector[0] / magnitude;
-  const uy = -vector[1] / magnitude;
-  const tailX = x - ux * length * 0.5;
-  const tailY = y - uy * length * 0.5;
-  const tipX = x + ux * length * 0.5;
-  const tipY = y + uy * length * 0.5;
-  ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 1.6;
-  ctx.beginPath(); ctx.moveTo(tailX, tailY); ctx.lineTo(tipX, tipY); ctx.stroke();
-  const head = 4;
-  ctx.beginPath();
-  ctx.moveTo(tipX, tipY);
-  ctx.lineTo(tipX - ux * head - uy * head * 0.62, tipY - uy * head + ux * head * 0.62);
-  ctx.lineTo(tipX - ux * head + uy * head * 0.62, tipY - uy * head - ux * head * 0.62);
-  ctx.closePath(); ctx.fill();
-}
-
-function drawMagneticNormal(point, value, maxMagnitude) {
-  if (Math.abs(value) < 1e-30) return;
-  const [x, y] = toCanvas(point);
-  const radius = 2.5 + 2 * Math.sqrt(Math.min(1, Math.abs(value) / Math.max(maxMagnitude, 1e-300)));
-  ctx.strokeStyle = "#c0a7ff"; ctx.fillStyle = "#c0a7ff"; ctx.lineWidth = 1.4;
-  ctx.beginPath(); ctx.arc(x, y, radius + 2, 0, Math.PI * 2); ctx.stroke();
-  if (value < 0) {
-    ctx.beginPath(); ctx.arc(x, y, 1.8, 0, Math.PI * 2); ctx.fill(); // -Y points out of the screen.
-  } else {
-    ctx.beginPath(); ctx.moveTo(x - 2, y - 2); ctx.lineTo(x + 2, y + 2);
-    ctx.moveTo(x + 2, y - 2); ctx.lineTo(x - 2, y + 2); ctx.stroke();
-  }
-}
-
-function drawFieldLines(fieldLines, settings) {
-  for (const line of fieldLines) {
-    if (line.field === "electric" && !settings.showElectric) continue;
-    if (line.field === "magnetic" && !settings.showMagnetic) continue;
-    if (!Array.isArray(line.points) || line.points.length < 2) continue;
-    // Purely normal field lines project to a point; a magnet's XZ trace remains a polyline.
-    const first = line.points[0];
-    const projectedExtent = Math.max(...line.points.map((point) => Math.hypot(point[0] - first[0], point[2] - first[2])));
-    if (line.field === "magnetic" && projectedExtent * viewport.scale < 2) {
-      const last = line.points.at(-1);
-      const normal = (last[1] - first[1]) * Math.sign(line.direction || 1);
-      drawMagneticNormal(first, normal, Math.abs(normal));
-      continue;
-    }
-    const color = line.field === "electric" ? "#58aaff" : "#b59aff";
-    ctx.strokeStyle = color; ctx.globalAlpha = 0.58;
-    ctx.lineWidth = 1.25;
-    ctx.beginPath();
-    line.points.forEach((point, index) => {
-      const [x, y] = toCanvas(point);
-      if (index === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-    });
-    ctx.stroke();
-    const point = line.points[Math.floor(line.points.length * 0.62)];
-    const next = line.points[Math.min(line.points.length - 1, Math.floor(line.points.length * 0.62) + 1)];
-    if (point && next) {
-      const [x1, y1] = toCanvas(point); const [x2, y2] = toCanvas(next);
-      const dx = x2 - x1; const dy = y2 - y1; const length = Math.hypot(dx, dy);
-      if (length > 1.5) {
-        const direction = Math.sign(line.direction || 1);
-        const ux = dx / length * direction; const uy = dy / length * direction;
-        ctx.fillStyle = color; ctx.beginPath(); ctx.moveTo(x2, y2);
-        ctx.lineTo(x2 - ux * 6 + uy * 3, y2 - uy * 6 - ux * 3);
-        ctx.lineTo(x2 - ux * 6 - uy * 3, y2 - uy * 6 + ux * 3);
-        ctx.closePath(); ctx.fill();
-      }
-    }
-    ctx.globalAlpha = 1;
-  }
-}
-
-function drawFieldVectors(result, settings) {
-  if (!result) return;
-  const queries = result.fieldQueries.slice(0, result.gridCount);
-  let maxE = 0; let maxB = 0;
-  for (const query of queries) {
-    maxE = Math.max(maxE, Math.hypot(query.electricFieldVPerM[0], query.electricFieldVPerM[2]));
-    maxB = Math.max(maxB, Math.hypot(...query.magneticFieldTesla));
-  }
-  if (settings.showElectric) {
-    for (const query of queries) {
-      drawArrow(query.position, [query.electricFieldVPerM[0], query.electricFieldVPerM[2]],
-        "#80c7ff", maxE);
-    }
-  }
-  if (settings.showMagnetic) {
-    for (const query of queries) {
-      const field = query.magneticFieldTesla;
-      drawArrow(query.position, [field[0], field[2]], "#c0a7ff", maxB, 4, 14);
-      drawMagneticNormal(query.position, field[1], maxB);
-    }
-  }
-}
-
-function forceFor(id) {
-  const samples = lastResult?.forces.filter((force) => force.bodyId === id) ?? [];
-  if (!samples.length) return null;
-  // A bar magnet produces one engine sample per segment; group by bodyId, never segment ID.
-  return samples.reduce((total, force) => ({
-    valid: total.valid && force.valid,
-    forceN: total.forceN.map((value, axis) => value + force.forceN[axis]),
-    torqueNm: total.torqueNm.map((value, axis) => value + force.torqueNm[axis]),
-  }), { valid: true, forceN: [0, 0, 0], torqueNm: [0, 0, 0] });
-}
-
-function drawTorque(object, value) {
-  if (Math.abs(value) < 1e-30) return;
-  const [x, y] = toCanvas(object.position);
-  const radius = object.type === "compass" ? 27 : 31;
-  const sign = Math.sign(value); // +Y points into the screen, hence clockwise.
-  const start = -Math.PI * 0.82;
-  const end = start + sign * Math.PI * 1.35;
-  ctx.strokeStyle = "#ffc76d"; ctx.fillStyle = "#ffc76d"; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.arc(x, y, radius, start, end, sign < 0); ctx.stroke();
-  const tipX = x + Math.cos(end) * radius;
-  const tipY = y + Math.sin(end) * radius;
-  const tx = -Math.sin(end) * sign; const ty = Math.cos(end) * sign;
-  ctx.beginPath(); ctx.moveTo(tipX, tipY);
-  ctx.lineTo(tipX - tx * 7 - ty * 3, tipY - ty * 7 + tx * 3);
-  ctx.lineTo(tipX - tx * 7 + ty * 3, tipY - ty * 7 - tx * 3);
-  ctx.closePath(); ctx.fill();
-}
-
-function drawMagneticObject(object) {
-  const [x, y] = toCanvas(object.position);
-  const direction = directionVector(object.angleDegrees);
-  const rotation = Math.atan2(-direction[2], direction[0]);
-  ctx.save(); ctx.translate(x, y);
-  const selected = object.id === selectedId;
-  if (object.type === "magnet") {
-    ctx.rotate(rotation);
-    const length = Math.max(20, object.lengthM * viewport.scale);
-    ctx.fillStyle = "#2b5b97"; ctx.fillRect(-length / 2, -9, length / 2, 18);
-    ctx.fillStyle = "#a7454a"; ctx.fillRect(0, -9, length / 2, 18);
-    ctx.strokeStyle = selected ? "#fff2a4" : "#ccdaeb"; ctx.lineWidth = selected ? 3 : 1.5;
-    ctx.strokeRect(-length / 2, -9, length, 18);
-    ctx.fillStyle = "#fff"; ctx.font = "bold 10px system-ui"; ctx.textAlign = "center";
-    ctx.fillText("S", -length / 4, 3); ctx.fillText("N", length / 4, 3);
-  } else {
-    ctx.fillStyle = "#132f40"; ctx.strokeStyle = selected ? "#fff2a4" : "#8acbd0";
-    ctx.lineWidth = selected ? 3 : 1.5;
-    ctx.beginPath(); ctx.arc(0, 0, 18, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    ctx.rotate(rotation);
-    ctx.fillStyle = "#ee8d8d"; ctx.beginPath(); ctx.moveTo(16, 0); ctx.lineTo(0, -5); ctx.lineTo(0, 5); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = "#81b6ed"; ctx.beginPath(); ctx.moveTo(-16, 0); ctx.lineTo(0, -5); ctx.lineTo(0, 5); ctx.closePath(); ctx.fill();
-  }
-  ctx.restore();
-  ctx.fillStyle = "#c7dae9"; ctx.font = "10px ui-monospace,monospace";
-  ctx.fillText(`#${object.id} ${object.angleDegrees.toFixed(0)}°`, x + 20, y - 18);
-}
-
-function drawObjects(settings) {
-  const maxForce = Math.max(0, ...objects.map((charge) => {
-    const force = forceFor(charge.id);
-    return force?.valid ? Math.hypot(force.forceN[0], force.forceN[2]) : 0;
-  }));
-  if (settings.showForces) {
-    for (const charge of objects) {
-      const model = MODELS[charge.type];
-      if (!model.test && charge.id !== selectedId && charge.type !== "compass") continue;
-      const force = forceFor(charge.id);
-      if (force?.valid) {
-        drawTorque(charge, force.torqueNm[1]);
-        const magnitude = Math.hypot(force.forceN[0], force.forceN[2]);
-        if (magnitude > 0) {
-          const offset = (model.test ? 32 : 35) / viewport.scale;
-          const anchor = [charge.position[0] + force.forceN[0] / magnitude * offset, 0,
-            charge.position[2] + force.forceN[2] / magnitude * offset];
-          drawArrow(anchor, [force.forceN[0], force.forceN[2]], "#ffc76d", maxForce, 30, 36);
-        }
-      }
-    }
-  }
-  for (const charge of objects) {
-    const model = MODELS[charge.type];
-    if (model.kind !== "charge") { drawMagneticObject(charge); continue; }
-    const [x, y] = toCanvas(charge.position);
-    const radius = model.test ? 11 : 14;
-    ctx.fillStyle = model.test ? "#203345" : (model.chargeC > 0 ? "#7a2e3d" : "#294c7c");
-    ctx.strokeStyle = charge.id === selectedId ? "#fff2a4" : (model.chargeC > 0 ? "#ff938e" : "#80bcff");
-    ctx.lineWidth = charge.id === selectedId ? 3 : 2;
-    ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    if (model.test) {
-      ctx.strokeStyle = "#93ddf3"; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.arc(x, y, radius - 4, 0, Math.PI * 2); ctx.stroke();
-    }
-    ctx.fillStyle = "#f6f8fc"; ctx.font = "bold 14px system-ui";
-    ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(model.symbol, x, y);
-    ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
-    ctx.fillStyle = "#d5e2f2"; ctx.font = "10px ui-monospace,monospace";
-    ctx.fillText(`#${charge.id}`, x + radius + 4, y - radius + 2);
-  }
-}
-
-function renderReadouts(result) {
-  const query = result?.fieldQueries[result.probeIndex];
-  positionLabel.textContent = `(${probePosition[0].toFixed(2)}, ${probePosition[2].toFixed(2)}) m`;
-  setReadout(probeReadout, [
-    ["E / (V/m) [X,Y,Z]", query ? formatVector(query.electricFieldVPerM, "V/m") : (engine ? "计算中" : "启动后显示")],
-    ["B / T [X,Y,Z]", query ? formatVector(query.magneticFieldTesla, "T") : (engine ? "计算中" : "启动后显示")],
-  ]);
-  const object = selectedObject();
-  if (!object) {
-    setReadout(selectedReadout, [["对象", "选择对象后显示"], ["F / N", "—"], ["τ / (N·m)", "—"]]);
-    return;
-  }
-  const model = MODELS[object.type];
-  const external = result?.selectedIndex == null ? null : result.fieldQueries[result.selectedIndex];
-  const force = forceFor(object.id);
-  const rows = [
-    ["对象", `${model.label} #${object.id}`],
-    ["E / (V/m) [X,Y,Z]", external ? formatVector(external.electricFieldVPerM, "V/m") : "计算中"],
-    ["B / T [X,Y,Z]", external ? formatVector(external.magneticFieldTesla, "T") : "计算中"],
-    ["F / N [X,Y,Z]", force?.valid ? formatVector(force.forceN, "N") : (result ? "无效或未定义" : "计算中")],
-    ["τ / (N·m) [X,Y,Z]", force?.valid ? formatVector(force.torqueNm, "N·m") : (result ? "无效或未定义" : "计算中")],
-  ];
-  if (object.type === "compass") rows.push(["针向", `${object.angleDegrees.toFixed(1)}°`]);
-  setReadout(selectedReadout, rows);
-}
-
-function render() {
-  if (!ctx) return;
-  ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-  drawGrid();
-  const settings = currentSettings();
-  if (settings.showLines) drawFieldLines(lastResult?.fieldLines ?? [], settings);
-  drawFieldVectors(lastResult, settings);
-  drawObjects(settings);
-  const [x, y] = toCanvas(probePosition);
-  ctx.strokeStyle = "#fff0a8"; ctx.fillStyle = "#fff0a8"; ctx.lineWidth = 1.5;
-  ctx.beginPath(); ctx.moveTo(x, y - 7); ctx.lineTo(x + 7, y); ctx.lineTo(x, y + 7); ctx.lineTo(x - 7, y); ctx.closePath(); ctx.stroke();
-  ctx.beginPath(); ctx.arc(x, y, 1.4, 0, Math.PI * 2); ctx.fill();
-  renderReadouts(lastResult);
-}
-
-function resizeCanvas() {
-  const rect = canvas.getBoundingClientRect();
-  if (!rect.width || !rect.height) return;
-  cssWidth = rect.width; cssHeight = rect.height;
-  pixelRatio = Math.min(2, window.devicePixelRatio || 1);
-  canvas.width = Math.round(cssWidth * pixelRatio);
-  canvas.height = Math.round(cssHeight * pixelRatio);
-  viewport = createViewport(cssWidth, cssHeight);
-  render();
-}
-
-function queuePhysics() {
-  // Never label an old sample with a newly selected charge or probe position.
-  lastResult = null;
-  render();
-  clearTimeout(solveTimer);
-  if (!engine) return;
-  for (const input of document.querySelectorAll('#uniform-e-fields input:enabled, #uniform-b-fields input:enabled')) {
-    if (!input.reportValidity()) { say("均匀场参数无效，请使用提示范围内的有限数值。", true); return; }
-  }
-  const revision = ++solveRevision;
-  say("场景已更新，正在通过 Rust WASM 计算…");
-  solveTimer = window.setTimeout(() => {
-    try {
-      const built = buildRequest(objects, currentSettings(), probePosition, selectedId);
-      const result = engine.calculate(built.request);
-      if (revision !== solveRevision) return;
-      lastResult = { ...result, gridCount: built.gridCount, probeIndex: built.probeIndex,
-        selectedIndex: built.selectedIndex };
-      say(`引擎 ${engine.version} · ${built.gridCount} 个场采样 · ${result.fieldLines.length} 条场线`);
-      render();
-    } catch (error) {
-      say(error instanceof Error ? error.message : String(error), true);
-    }
-  }, 120);
-}
-
-async function startEngine() {
-  if (engine) return;
-  startButton.disabled = true;
-  say("正在按需载入独立电磁 WASM…");
-  try {
-    engine = await initElectromagnetismEngine();
-    startButton.textContent = `电磁引擎 ${engine.version} 已启动`;
-    queuePhysics();
-  } catch (error) {
-    startButton.disabled = false;
-    say(`${error instanceof Error ? error.message : String(error)} 请检查同步资源是否已安装。`, true);
-  }
-}
-
 function selectObject(id) {
-  selectedId = id == null ? null : Number(id);
-  updateObjectControls();
-  queuePhysics();
+  state.selectedId = id;
+  state.activeTool = "select";
+  syncTools();
+  const show = id != null;
+  $("#property-panel").hidden = !show;
+  laboratory.classList.toggle("has-inspector", show);
+  if (show) setTray(false);
+  updateInspector();
+  resize();
+  fieldDirty = true;
 }
-
-function syncToolButtons() {
-  for (const button of document.querySelectorAll("[data-tool]")) {
-    button.setAttribute("aria-pressed", String(button.dataset.tool === activeTool));
-  }
+function syncTools() { for (const button of document.querySelectorAll("[data-tool]")) button.setAttribute("aria-pressed", String(button.dataset.tool === state.activeTool)); }
+async function ensureEngine() {
+  if (engine) return engine;
+  if (!enginePromise) enginePromise = initElectromagnetismEngine().then((loaded) => { engine = loaded; laboratory.dataset.engine = "ready"; laboratory.dataset.engineVersion = loaded.version; fieldDirty = true; return loaded; }).catch((error) => { enginePromise = null; setPaused(true); laboratory.dataset.engine = "error"; say(`${error.message} 请通过更多菜单重新打开示例以重试。`, true); throw error; });
+  return enginePromise;
 }
-
 function addObjectAt(type, position) {
-  if (objects.length >= MAX_OBJECTS) { say(`最多放置 ${MAX_OBJECTS} 个对象。`, true); return false; }
-  if (type === "magnet" && objects.filter((object) => object.type === "magnet").length >= MAX_MAGNETS) {
-    say(`最多放置 ${MAX_MAGNETS} 个条形磁铁。`, true); return false;
+  if (type === "uniform-electric" || type === "uniform-magnetic") {
+    const key = type === "uniform-electric" ? "electricEnabled" : "magneticEnabled";
+    if (settings[key]) say("一次实验中只能存在一个该种元件。");
+    settings[key] = true;
+    selectObject(type); ensureEngine().catch(() => {}); return true;
   }
-  const created = createObject(nextObjectId++, type, position);
-  objects.push(created);
-  activeTool = "select";
-  syncToolButtons();
-  selectObject(created.id);
+  if (state.objects.length >= MAX_OBJECTS) { say(`最多放置 ${MAX_OBJECTS} 个元件。`, true); return false; }
+  if (type === "magnet" && state.objects.filter((object) => object.type === "magnet").length >= MAX_MAGNETS) { say(`最多放置 ${MAX_MAGNETS} 个条形磁铁。`, true); return false; }
+  const object = createClientObject(state.nextId++, type, position);
+  state.objects.push(object);
+  selectObject(object.id);
+  ensureEngine().catch(() => {});
   return true;
 }
-
-function pointerPosition(event) {
-  const rect = canvas.getBoundingClientRect();
-  return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+function setPaused(paused) {
+  state.paused = paused; state.accumulator = 0;
+  $("#pause-button").innerHTML = icon(paused ? "play" : "pause");
+  $("#pause-button").setAttribute("aria-label", paused ? "继续模拟" : "暂停模拟");
+  $("#pause-button").setAttribute("aria-pressed", String(paused));
 }
-
-function hitObject(x, y) {
-  let nearest = null; let distance = Infinity;
-  for (const object of objects) {
-    const [cx, cy] = toCanvas(object.position);
-    let candidate;
-    if (MODELS[object.type].kind === "charge") {
-      candidate = Math.hypot(cx - x, cy - y);
-      if (candidate > 24) continue;
-    } else if (object.type === "compass") {
-      candidate = Math.hypot(cx - x, cy - y);
-      if (candidate > 23) continue;
-    } else {
-      const direction = directionVector(object.angleDegrees);
-      const [ex, ey] = toCanvas([object.position[0] + direction[0] * object.lengthM / 2, 0,
-        object.position[2] + direction[2] * object.lengthM / 2]);
-      const [sx, sy] = toCanvas([object.position[0] - direction[0] * object.lengthM / 2, 0,
-        object.position[2] - direction[2] * object.lengthM / 2]);
-      const dx = ex - sx; const dy = ey - sy;
-      const t = Math.max(0, Math.min(1, ((x - sx) * dx + (y - sy) * dy) / (dx * dx + dy * dy)));
-      candidate = Math.hypot(x - sx - t * dx, y - sy - t * dy);
-      if (candidate > 19) continue;
+function deleteSelected() {
+  const uniform = selectedUniform();
+  if (uniform) settings[uniform === "uniform-electric" ? "electricEnabled" : "magneticEnabled"] = false;
+  else state.objects = state.objects.filter((object) => object.id !== state.selectedId);
+  if (state.plotBodyId === state.selectedId) setPlot(false);
+  selectObject(null); fieldDirty = true;
+}
+function group(title, rows, kind = "charge") { return `<section class="property-group"><h2 class="group-heading">${icon(kind)}${title}</h2><div class="property-rows">${rows}</div></section>`; }
+function row(label, value, extra = "") { return `<div class="property-row ${extra}"><span>${label}</span><span class="value">${value}</span></div>`; }
+function editRow(label, property, value, unit, min, max, step = "any") { return row(label, `<input aria-label="${label}" data-property="${property}" type="number" value="${value}" min="${min}" max="${max}" step="${step}" required/><span class="edit-unit">${unit}</span>`, "field-row"); }
+function updateInspector() {
+  const object = selected();
+  const uniform = selectedUniform();
+  const current = object?.type ?? uniform;
+  if (!current) { $("#lock-button").hidden = true; return; }
+  $("#selected-name").textContent = CLIENT_LABELS[current];
+  let html = "";
+  if (object) {
+    html += group("运动状态", row(`速度<button class="plot-link" data-plot="speed" type="button" aria-label="打开速度-时间图">${icon("graph")}</button>`, '<span id="speed-readout"></span>') + row(`动能<button class="plot-link" data-plot="energy" type="button" aria-label="打开动能-时间图">${icon("graph")}</button>`, '<span id="energy-readout"></span>'), "motion");
+    // Unity's rigidbody value is numerically kilograms while its metadata labels the same value as grams.
+    // Preserve that source display contract independently from the solver's SI mass.
+    const mass = sourceMassDisplay(object.massKg);
+    let properties = editRow("质量", "massKg", mass.value, mass.unit, mass.min, mass.max);
+    if (MODELS[object.type].kind === "charge" && !MODELS[object.type].test) properties += editRow("电荷强度", "chargeC", Number((object.chargeC * 1e6).toPrecision(8)), "µC", -1, 1);
+    if (object.type === "magnet") properties += '<p class="property-hint">滚轮按 30° 转动。磁矩固定为 1 A·m²。</p>';
+    if (object.type === "compass") properties += row("指针方向", '<span id="needle-readout"></span>');
+    html += group(MODELS[object.type].kind === "charge" ? "电荷性质" : "磁体性质", properties);
+    html += `<details class="property-advanced"><summary>位置与初速度</summary><label>X / m<input data-property="x" aria-label="X 位置" type="number" step="any" value="${object.position[0].toFixed(4)}" required/></label><label>Z / m<input data-property="z" aria-label="Z 位置" type="number" step="any" value="${object.position[2].toFixed(4)}" required/></label><label>vₓ / (m/s)<input data-property="vx" aria-label="X 初速度" type="number" min="-1000" max="1000" step="any" value="${object.velocity[0]}" required/></label><label>v_z / (m/s)<input data-property="vz" aria-label="Z 初速度" type="number" min="-1000" max="1000" step="any" value="${object.velocity[2]}" required/></label></details>`;
+    $("#property-content").dataset.massMultiplier = String(mass.multiplier);
+  } else if (uniform === "uniform-electric") {
+    html += group("电荷性质", editRow("强度", "electricStrength", settings.electricStrength, "V/m", 1e-9, 1000) + editRow("角度", "electricAngle", settings.electricAngle, "°", 0, 359));
+  } else {
+    html += group("磁体性质", editRow("强度", "magneticStrength", settings.magneticStrength, "T", 1e-9, 1000) + row("方向", `<button class="inline-action" data-flip-field type="button" aria-label="翻转磁场方向">${settings.magneticDirection === 1 ? "⊙ 出屏" : "⊗ 入屏"}</button>`, "field-row"));
+  }
+  $("#property-content").innerHTML = html;
+  updateMeasurements(); updateLock();
+}
+function updateMeasurements() {
+  const object = selected();
+  if (!object) return;
+  if ($("#speed-readout")) $("#speed-readout").innerHTML = display(speedFormat(object.locked ? 0 : Math.hypot(...object.velocity)));
+  if ($("#energy-readout")) $("#energy-readout").innerHTML = display(energyFormat(object.locked ? 0 : kineticEnergy(object)));
+  if ($("#needle-readout")) $("#needle-readout").textContent = `${((object.angleDegrees % 360 + 360) % 360).toFixed(1)}°`;
+}
+function updateLock() {
+  const object = selected();
+  const button = $("#lock-button");
+  button.hidden = !object;
+  if (!object) return;
+  const [x, y] = point(object.position);
+  button.style.left = `${x}px`; button.style.top = `${y + 28 * uiScale}px`;
+  button.innerHTML = icon(object.locked ? "lock" : "unlock");
+  button.setAttribute("aria-label", object.locked ? "解锁所选对象" : "锁定所选对象");
+  button.setAttribute("aria-pressed", String(object.locked));
+}
+function resize() {
+  uiScale = Math.max(.42, Math.min(innerWidth / 1920, innerHeight / 1200));
+  document.documentElement.style.setProperty("--s", String(uiScale));
+  const bounds = scene.getBoundingClientRect();
+  width = bounds.width; height = bounds.height;
+  pixelRatio = Math.min(devicePixelRatio || 1, 2);
+  canvas.width = Math.round(width * pixelRatio); canvas.height = Math.round(height * pixelRatio);
+  scale = Math.min(width / 3, height / 2);
+  render();
+}
+function arrowAt(x, y, dx, dy, color, size = 7) {
+  const length = Math.hypot(dx, dy); if (!(length > 0)) return;
+  const ux = dx / length, uy = dy / length;
+  ctx.fillStyle = color;
+  ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - ux * size + uy * size * .4, y - uy * size - ux * size * .4); ctx.lineTo(x - ux * size * .65, y - uy * size * .65); ctx.lineTo(x - ux * size - uy * size * .4, y - uy * size + ux * size * .4); ctx.closePath(); ctx.fill();
+}
+function drawLines() {
+  if (!settings.showLines || !lastResult) return;
+  for (const line of lastResult.fieldLines) {
+    if (line.points.length < 2) continue;
+    const points = line.points.map(point);
+    const color = line.field === "electric" ? "#fffca2b4" : "#a2ffffb4";
+    const start = points[0], finish = points.at(-1);
+    if (line.field === "magnetic" && Math.hypot(finish[0] - start[0], finish[1] - start[1]) < 2 && Math.abs(line.points.at(-1)[1] - line.points[0][1]) > .02) {
+      ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 2 * uiScale;
+      ctx.beginPath(); ctx.arc(start[0], start[1], 8 * uiScale, 0, Math.PI * 2); ctx.stroke();
+      if (settings.magneticDirection === 1) { ctx.beginPath(); ctx.arc(start[0], start[1], 2 * uiScale, 0, Math.PI * 2); ctx.fill(); }
+      else { ctx.beginPath(); ctx.moveTo(start[0] - 4 * uiScale, start[1] - 4 * uiScale); ctx.lineTo(start[0] + 4 * uiScale, start[1] + 4 * uiScale); ctx.moveTo(start[0] + 4 * uiScale, start[1] - 4 * uiScale); ctx.lineTo(start[0] - 4 * uiScale, start[1] + 4 * uiScale); ctx.stroke(); }
+      continue;
     }
-    if (candidate < distance) { nearest = object; distance = candidate; }
+    ctx.strokeStyle = color; ctx.lineWidth = 2.2 * uiScale; ctx.beginPath();
+    points.forEach(([x, y], index) => index ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.stroke();
+    let length = 0;
+    for (let index = 1; index < points.length; index++) {
+      const [x, y] = points[index], [px, py] = points[index - 1];
+      length += Math.hypot(x - px, y - py);
+      if (length >= 115 * uiScale) { arrowAt(x, y, (x - px) * line.direction, (y - py) * line.direction, color, 11 * uiScale); length = 0; }
+    }
   }
-  return nearest;
 }
-
-canvas.addEventListener("pointerdown", (event) => {
-  const point = pointerPosition(event);
-  const hit = hitObject(point.x, point.y);
-  if (hit) {
-    selectObject(hit.id);
-    draggingId = hit.id;
-    canvas.setPointerCapture(event.pointerId);
-    canvas.focus({ preventScroll: true });
-  } else if (activeTool !== "select") {
-    addObjectAt(activeTool, viewport.toWorld(point.x, point.y));
-    canvas.focus({ preventScroll: true });
-  } else {
-    probePosition = clampPosition(viewport.toWorld(point.x, point.y));
-    queuePhysics();
-    canvas.focus({ preventScroll: true });
-  }
-  event.preventDefault();
-});
-
-canvas.addEventListener("pointermove", (event) => {
-  if (draggingId == null) return;
-  const point = pointerPosition(event);
-  const charge = objects.find((entry) => entry.id === draggingId);
-  if (!charge) return;
-  charge.position = clampPosition(viewport.toWorld(point.x, point.y));
-  updateObjectControls();
-  queuePhysics();
-});
-
-function endDrag() { draggingId = null; }
-canvas.addEventListener("pointerup", endDrag);
-canvas.addEventListener("pointercancel", endDrag);
-
-for (const button of document.querySelectorAll("[data-tool]")) {
-  button.addEventListener("click", () => {
-    activeTool = button.dataset.tool;
-    syncToolButtons();
-    say(activeTool === "select" ? "方向键移动所选对象，Shift + 方向键移动取样点。" : `已选择${MODELS[activeTool].label}；点画布放置，或点「键盘操作画布」后按 Enter / 空格在取样点放置。`);
-  });
-}
-
-objectList.addEventListener("change", () => selectObject(objectList.value === "" ? null : objectList.value));
-chargeForm.addEventListener("submit", (event) => {
-  event.preventDefault();
-  const object = selectedObject();
-  if (!object || !chargeForm.reportValidity()) return;
-  object.position = clampPosition([Number(document.querySelector("#charge-x").value), 0,
-    Number(document.querySelector("#charge-z").value)]);
-  if (MODELS[object.type].kind === "charge") {
-    object.velocity = [Number(document.querySelector("#velocity-x").value), 0,
-      Number(document.querySelector("#velocity-z").value)];
+function drawBody(object) {
+  const [x, y] = point(object.position);
+  const model = MODELS[object.type];
+  if (model.kind === "charge") {
+    const radius = (model.test ? 15 : 42) * uiScale;
+    const positive = object.chargeC > 0;
+    ctx.save();
+    const gradient = ctx.createRadialGradient(x - radius * .25, y - radius * .3, 0, x, y, radius);
+    gradient.addColorStop(0, positive ? "#ff998a" : "#6eebff"); gradient.addColorStop(.72, positive ? "#e95950" : "#20aeda"); gradient.addColorStop(.94, positive ? "#fb8881" : "#5ce6fc"); gradient.addColorStop(1, positive ? "#ffb8a0" : "#b4faff");
+    ctx.fillStyle = gradient; ctx.shadowBlur = (model.test ? 6 : 25) * uiScale; ctx.shadowColor = positive ? "#ff746a" : "#38dfff";
+    ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
+    ctx.save(); ctx.clip(); if (texture.complete && texture.naturalWidth) { ctx.globalCompositeOperation = "soft-light"; ctx.globalAlpha = .65; ctx.drawImage(texture, x - radius, y - radius, radius * 2, radius * 2); } ctx.restore();
+    ctx.strokeStyle = "#ddfcff"; ctx.lineWidth = (model.test ? 1.5 : 2) * uiScale; ctx.stroke();
+    ctx.strokeStyle = "white"; ctx.lineWidth = (model.test ? 2 : 5) * uiScale; ctx.beginPath(); ctx.moveTo(x - radius * .48, y); ctx.lineTo(x + radius * .48, y); if (positive) { ctx.moveTo(x, y - radius * .48); ctx.lineTo(x, y + radius * .48); } ctx.stroke(); ctx.restore();
   } else if (object.type === "magnet") {
-    object.angleDegrees = Number(document.querySelector("#magnet-angle").value);
-    object.lengthM = Number(document.querySelector("#magnet-length").value);
-    object.strengthAm2 = Number(document.querySelector("#magnet-strength").value);
+    const direction = directionVector(object.angleDegrees);
+    const length = object.lengthM * scale;
+    ctx.save(); ctx.translate(x, y); ctx.rotate(Math.atan2(-direction[2], direction[0]));
+    ctx.fillStyle = "#2a6b9b"; ctx.fillRect(-length / 2, -15 * uiScale, length / 2, 30 * uiScale);
+    ctx.fillStyle = "#bc2f30"; ctx.fillRect(0, -15 * uiScale, length / 2, 30 * uiScale);
+    ctx.restore();
+    ctx.fillStyle = "white"; ctx.font = `${24 * uiScale}px Arial`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    for (const [pole, label] of [[-1, "S"], [1, "N"]]) { const [px, py] = point([object.position[0] + direction[0] * object.lengthM * .42 * pole, 0, object.position[2] + direction[2] * object.lengthM * .42 * pole]); ctx.fillText(label, px, py); }
   } else {
-    object.angleDegrees = Number(document.querySelector("#compass-angle").value);
-    object.strengthAm2 = Number(document.querySelector("#compass-strength").value);
+    ctx.save(); ctx.translate(x, y); ctx.fillStyle = "#f4f0e7"; ctx.strokeStyle = "#b4a6a6"; ctx.lineWidth = 4 * uiScale; ctx.beginPath(); ctx.arc(0, 0, 36 * uiScale, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.rotate(-object.angleDegrees * Math.PI / 180); ctx.fillStyle = "#d4383c"; ctx.beginPath(); ctx.moveTo(0, -30 * uiScale); ctx.lineTo(-7 * uiScale, 0); ctx.lineTo(7 * uiScale, 0); ctx.closePath(); ctx.fill(); ctx.fillStyle = "#428fc7"; ctx.beginPath(); ctx.moveTo(0, 30 * uiScale); ctx.lineTo(-7 * uiScale, 0); ctx.lineTo(7 * uiScale, 0); ctx.closePath(); ctx.fill(); ctx.restore();
   }
-  updateObjectControls();
-  queuePhysics();
-});
-
-document.querySelector("#delete-object").addEventListener("click", () => {
-  if (!selectedObject()) return;
-  objects = objects.filter((charge) => charge.id !== selectedId);
-  selectedId = null;
-  updateObjectControls();
-  queuePhysics();
-});
-document.querySelector("#clear-scene").addEventListener("click", () => {
-  objects = []; selectedId = null; updateObjectControls(); queuePhysics();
-});
-document.querySelector("#reset-scene").addEventListener("click", () => {
-  objects = [createObject(nextObjectId++, "positive", [-0.78, 0, 0]),
-    createObject(nextObjectId++, "negative", [0.78, 0, 0]),
-    createObject(nextObjectId++, "positive-test", [0, 0, 0.64]),
-    createObject(nextObjectId++, "magnet", [0.18, 0, -0.38]),
-    createObject(nextObjectId++, "compass", [-0.92, 0, -0.62])];
-  selectedId = objects[4].id; updateObjectControls(); queuePhysics();
-});
-
-document.querySelector("#start-engine").addEventListener("click", startEngine);
-for (const id of ["uniform-e", "uniform-b"]) {
-  document.querySelector(`#${id}`).addEventListener("change", () => {
-    document.querySelector(`#${id}-fields`).disabled = !document.querySelector(`#${id}`).checked;
-    queuePhysics();
+  if (settings.showForces && object.id === state.selectedId && !object.locked) {
+    const speed = Math.hypot(object.velocity[0], object.velocity[2]);
+    if (speed > 0) {
+      const dx = object.velocity[0] / speed, dy = -object.velocity[2] / speed;
+      ctx.strokeStyle = "#8e6add"; ctx.lineWidth = 3 * uiScale; ctx.beginPath(); ctx.moveTo(x - dx * 90 * uiScale, y - dy * 90 * uiScale); ctx.lineTo(x + dx * 32 * uiScale, y + dy * 32 * uiScale); ctx.stroke(); arrowAt(x + dx * 39 * uiScale, y + dy * 39 * uiScale, dx, dy, "#e82f19", 21 * uiScale);
+    }
+  }
+}
+function render() {
+  if (!ctx) return;
+  ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0); ctx.clearRect(0, 0, width, height);
+  for (const object of state.objects) {
+    if (object.trail.length < 2) continue;
+    ctx.strokeStyle = object.type.includes("negative") ? "#6c55ce6b" : "#ee8b916b"; ctx.lineWidth = 2 * uiScale; ctx.beginPath(); object.trail.forEach((sample, index) => { const [x, y] = point(sample.position); if (index) ctx.lineTo(x, y); else ctx.moveTo(x, y); }); ctx.stroke();
+  }
+  drawLines(); state.objects.forEach(drawBody);
+  if (state.showProbe || state.activeTool !== "select") { const [x, y] = point(state.probe); ctx.strokeStyle = "#fff8bb"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(x, y - 8); ctx.lineTo(x + 8, y); ctx.lineTo(x, y + 8); ctx.lineTo(x - 8, y); ctx.closePath(); ctx.stroke(); }
+  updateLock(); updateMeasurements(); renderPlot();
+}
+function renderPlot() {
+  if ($("#plot-panel").hidden) return;
+  const object = state.objects.find((body) => body.id === state.plotBodyId);
+  const history = object?.history.filter((sample) => sample.time >= Math.max(0, state.time - 5)) ?? [];
+  const kind = state.plot;
+  const convert = kind === "speed" ? speedFormat : energyFormat;
+  const latest = history.at(-1)?.[kind] ?? 0;
+  const max = Math.max(...history.map((sample) => sample[kind]), 1e-12);
+  const min = Math.min(...history.map((sample) => sample[kind]), max * .8);
+  const spread = Math.max(max - min, max * .1, 1e-12);
+  const lower = Math.max(0, min - spread * .08), upper = max + spread * .04;
+  const startTime = Math.max(0, state.time - 5), endTime = Math.max(5, state.time);
+  const coords = history.map((sample) => [110 + (sample.time - startTime) / (endTime - startTime) * 960, 369 - (sample[kind] - lower) / (upper - lower) * 252]);
+  const label = kind === "speed" ? "速度" : "动能";
+  const svg = $("#motion-plot");
+  let contents = `<path class="gridline" d="M110 110H1070M110 240H1070M350 110V369M590 110V369M830 110V369"/><path class="axis" d="M110 110V369H1070"/><text x="70" y="255" font-size="27" transform="rotate(-90 70 255)">${label}</text><text x="563" y="405" font-size="27">时间</text><text x="110" y="405" text-anchor="middle" font-size="24">${startTime.toFixed(1)}s</text><text x="1070" y="405" text-anchor="middle" font-size="24">${endTime.toFixed(1)}s</text>`;
+  if (history.length >= 2) {
+    const top = convert(upper), bottom = convert(lower);
+    contents += `<text x="20" y="119" font-size="20">${top.value}${top.unit}</text><text x="20" y="379" font-size="20">${bottom.value}${bottom.unit}</text><path class="curve" d="${coords.map(([x,y], index) => `${index ? "L" : "M"}${x.toFixed(2)},${y.toFixed(2)}`).join(" ")}"/><circle cx="${coords.at(-1)[0]}" cy="${coords.at(-1)[1]}" r="7" fill="#547eaa"/><rect class="callout" x="1092" y="196" rx="17" width="240" height="87"/><text class="callout-text" text-anchor="middle" x="1212" y="233">${CLIENT_LABELS[object.type]}</text><text class="callout-text" text-anchor="middle" x="1212" y="267">${convert(latest).value}${convert(latest).unit}</text>`;
+  } else contents += '<text x="600" y="240" text-anchor="middle" font-size="24" fill="#597081">运行后显示真实运动数据</text>';
+  svg.innerHTML = contents;
+}
+function solveFields() {
+  if (!engine) return;
+  const built = buildClientRequest(state.objects, settings, state.probe, state.selectedId);
+  lastResult = { ...engine.calculate(built.request), probeIndex: built.probeIndex, selectedIndex: built.selectedIndex };
+  laboratory.dataset.fieldLines = String(lastResult.fieldLines.length);
+  laboratory.dataset.fieldQueries = String(lastResult.fieldQueries.length);
+  laboratory.dataset.selectedBody = selected()?.type ?? "probe";
+  fieldDirty = false;
+}
+function advance(dt) {
+  stepClient(state.objects, settings, engine, dt, state.time + dt, state.draggedId);
+  state.time += dt; laboratory.dataset.simulationTime = state.time.toFixed(2); fieldDirty = true;
+}
+function frame(timestamp) {
+  const elapsed = previousFrame == null ? 0 : Math.min(.2, (timestamp - previousFrame) / 1000);
+  previousFrame = timestamp;
+  try {
+    if (!state.paused && engine && state.objects.length) {
+      state.accumulator += elapsed * state.rate;
+      let steps = 0;
+      while (state.accumulator >= .02 && steps < 8) { advance(.02); state.accumulator -= .02; steps++; }
+      if (steps === 8) state.accumulator = 0;
+    }
+    if (fieldDirty && engine && timestamp >= nextFieldFrame) { solveFields(); nextFieldFrame = timestamp + 120; }
+  } catch (error) { setPaused(true); say(error.message, true); }
+  render(); requestAnimationFrame(frame);
+}
+function hitObject(x, y) {
+  return [...state.objects].reverse().find((object) => {
+    const [cx, cy] = point(object.position);
+    if (object.type !== "magnet") return Math.hypot(x - cx, y - cy) <= (MODELS[object.type].test ? 25 : 48) * uiScale;
+    const direction = directionVector(object.angleDegrees), dx = direction[0], dy = -direction[2];
+    return Math.abs((x - cx) * dx + (y - cy) * dy) < object.lengthM * scale / 2 + 12 * uiScale && Math.abs((x - cx) * dy - (y - cy) * dx) < 23 * uiScale;
   });
 }
-for (const selector of ["#electric-strength", "#electric-angle", "#magnetic-strength", "#magnetic-direction", "#quality", "#integrator"]) {
-  document.querySelector(selector).addEventListener("change", queuePhysics);
-}
-for (const selector of ["#show-electric", "#show-magnetic", "#show-lines", "#show-forces"]) {
-  document.querySelector(selector).addEventListener("change", () => {
-    if (selector === "#show-forces") render(); else queuePhysics();
-  });
-}
-
-document.querySelector("#focus-canvas").addEventListener("click", () => {
-  canvas.focus();
-  say(activeTool === "select"
-    ? "画布已聚焦；Shift + 方向键移动取样点，方向键移动所选对象。"
-    : `画布已聚焦；Shift + 方向键移动取样点，Enter / 空格放置${MODELS[activeTool].label}。`);
+let dragOrigin = null;
+canvas.addEventListener("pointerdown", (event) => {
+  closeMenus(); const rect = canvas.getBoundingClientRect(); const x = event.clientX - rect.left, y = event.clientY - rect.top;
+  const hit = hitObject(x, y);
+  if (hit) { state.draggedId = hit.id; dragOrigin = { x, y, offset: [0,0] }; selectObject(hit.id); const [px, py] = point(hit.position); dragOrigin.offset = [px - x, py - y]; hit.trail = []; canvas.setPointerCapture(event.pointerId); }
+  else if (state.activeTool !== "select") addObjectAt(state.activeTool, world(x, y));
+  else { state.probe = clampPosition(world(x, y)); if (state.selectedId != null) selectObject(null); else state.showProbe = false; }
+  canvas.focus({ preventScroll: true }); event.preventDefault();
 });
-
+canvas.addEventListener("pointermove", (event) => {
+  const object = state.objects.find((body) => body.id === state.draggedId); if (!object || !dragOrigin) return;
+  const rect = canvas.getBoundingClientRect(); object.position = clampPosition(world(event.clientX - rect.left + dragOrigin.offset[0], event.clientY - rect.top + dragOrigin.offset[1])); object.history = []; object.trail = []; fieldDirty = true;
+});
+function endDrag() { state.draggedId = null; dragOrigin = null; updateInspector(); }
+canvas.addEventListener("pointerup", endDrag); canvas.addEventListener("pointercancel", endDrag);
 canvas.addEventListener("keydown", (event) => {
   if (event.target !== canvas || event.ctrlKey || event.metaKey || event.altKey) return;
-  const action = canvasKeyAction({ key: event.key, shiftKey: event.shiftKey,
-    activeTool, hasSelection: Boolean(selectedObject()) });
-  if (!action) return;
-  event.preventDefault();
-  if (action.type === "cancel-placement") {
-    activeTool = "select";
-    syncToolButtons();
-    say("已取消放置；Shift + 方向键仍可移动取样点。");
-  } else if (action.type === "delete-object") {
-    document.querySelector("#delete-object").click();
-  } else if (action.type === "place-object") {
-    if (!event.repeat) addObjectAt(action.objectType, probePosition);
-  } else if (action.type === "move-probe") {
-    probePosition = clampPosition([probePosition[0] + action.delta[0], 0,
-      probePosition[2] + action.delta[1]]);
-    queuePhysics();
-  } else if (action.type === "move-object") {
-    const object = selectedObject();
-    object.position = clampPosition([object.position[0] + action.delta[0], 0,
-      object.position[2] + action.delta[1]]);
-    updateObjectControls();
-    queuePhysics();
-  }
+  const action = canvasKeyAction({ key: event.key, shiftKey: event.shiftKey, activeTool: state.activeTool, hasSelection: Boolean(selected()) });
+  if (!action) return; event.preventDefault();
+  if (action.type === "cancel-placement") { state.activeTool = "select"; syncTools(); if (state.selectedId != null) selectObject(null); }
+  else if (action.type === "delete-object") deleteSelected();
+  else if (action.type === "place-object") { if (!event.repeat) addObjectAt(action.objectType, state.probe); }
+  else if (action.type === "move-probe") { state.probe = clampPosition([state.probe[0] + action.delta[0], 0, state.probe[2] + action.delta[1]]); state.showProbe = true; fieldDirty = true; }
+  else if (action.type === "move-object") { const object = selected(); object.position = clampPosition([object.position[0] + action.delta[0], 0, object.position[2] + action.delta[1]]); object.history = []; fieldDirty = true; updateInspector(); }
 });
-
-new ResizeObserver(resizeCanvas).observe(canvas);
-updateObjectControls();
-resizeCanvas();
-setReadout(probeReadout, [["E / (V/m)", "点击启动后显示"], ["B / T", "点击启动后显示"]]);
-setReadout(selectedReadout, [["F / N", "选择电荷后显示"]]);
+for (const button of document.querySelectorAll("[data-tool]")) button.addEventListener("click", () => { const type = button.dataset.tool; if (type.startsWith("uniform-")) addObjectAt(type, [0,0,0]); else { state.activeTool = type; syncTools(); state.showProbe = true; say(`已选择${CLIENT_LABELS[type]}，点场景放置，或按 Tab 聚焦画布后用 Enter 放置。`); } });
+for (const id of ["electrostatic", "magnetostatic"]) {
+  $(`#${id}-tab`).addEventListener("click", () => setTab(id));
+  $(`#${id}-tab`).addEventListener("keydown", (event) => { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) { event.preventDefault(); setTab(event.key === "Home" ? "electrostatic" : event.key === "End" ? "magnetostatic" : id === "electrostatic" ? "magnetostatic" : "electrostatic", true); } });
+}
+$("#pause-button").addEventListener("click", () => setPaused(!state.paused));
+$("#add-button").addEventListener("click", () => { const open = $("#tool-tray").hidden; if (open) selectObject(null); setTray(open); closeMenus(); });
+for (const [buttonId, menuId] of [["speed-button", "speed-menu"], ["menu-button", "experiment-menu"]]) $("#" + buttonId).addEventListener("click", () => { const open = $("#" + menuId).hidden; closeMenus(); $("#" + menuId).hidden = !open; $("#" + buttonId).setAttribute("aria-expanded", String(open)); });
+$("#simulation-rate").addEventListener("input", () => {
+  state.rate = Number($("#simulation-rate").value);
+  const formatted = state.rate.toFixed(2).replace(/0+$/, "").replace(/\\.$/, "");
+  $("#speed-label").textContent = `${formatted}s/s`;
+  $("#speed-button").setAttribute("aria-label", `模拟速度，当前 ${formatted} 秒每秒`);
+  $("#simulation-rate-label").value = `${formatted}s/s`;
+  $("#simulation-rate-label").textContent = `${formatted}s/s`;
+});
+$("#lock-button").addEventListener("click", () => { const object = selected(); if (object) { object.locked = !object.locked; object.velocity = [0,0,0]; object.angularVelocity = 0; object.history = []; updateInspector(); } });
+$("#delete-object").addEventListener("click", deleteSelected); $("#close-inspector").addEventListener("click", () => selectObject(null));
+$("#property-content").addEventListener("click", (event) => { const plot = event.target.closest("[data-plot]"); if (plot) setPlot(true, plot.dataset.plot); if (event.target.closest("[data-flip-field]")) { settings.magneticDirection *= -1; fieldDirty = true; updateInspector(); } });
+$("#property-content").addEventListener("change", (event) => {
+  const input = event.target.closest("[data-property]"); if (!input) return;
+  const value = Number(input.value); if (!input.reportValidity() || !Number.isFinite(value)) return;
+  const object = selected(), property = input.dataset.property;
+  if (object) {
+    if (property === "massKg") object.massKg = value / Number($("#property-content").dataset.massMultiplier);
+    else if (property === "chargeC") object.chargeC = value * 1e-6;
+    else if (["x", "z"].includes(property)) object.position[property === "x" ? 0 : 2] = value;
+    else if (["vx", "vz"].includes(property)) object.velocity[property === "vx" ? 0 : 2] = value;
+    else object[property] = value;
+    object.history = []; object.trail = [];
+  } else settings[property] = value;
+  fieldDirty = true;
+});
+$("#plot-close").addEventListener("click", () => setPlot(false));
+function dialog(title, content) { closeMenus(); $("#dialog-title").textContent = title; $("#dialog-content").innerHTML = content; $("#info-dialog").showModal(); }
+$("#plot-edit").addEventListener("click", () => { dialog("编辑图表", '<label>纵轴<select id="plot-measure"><option value="speed">速度</option><option value="energy">动能</option></select></label><p>横轴为最近 5 秒模拟时间。只绘制所选对象实际运行时记录的数据，暂停和拖动不会补造采样。</p>'); $("#plot-measure").value = state.plot; $("#plot-measure").addEventListener("change", (event) => setPlot(true, event.target.value)); });
+$("#plot-kind").addEventListener("click", () => $("#plot-edit").click());
+$("#plot-series").addEventListener("click", () => { if (state.plotBodyId) selectObject(state.plotBodyId); });
+$("#ar-button").addEventListener("click", () => dialog("增强现实", "<p>此浏览器页面尚未接入 Unity 的原生 AR 功能。当前实验使用二维 XZ 平面，屏幕右方为 +X，上方为 +Z。AR 按钮仅显示这项能力说明。</p>"));
+$("#about-button").addEventListener("click", () => dialog("电磁实验说明", '<p>电荷场、磁场、洛伦兹力、磁体力和力矩、场线积分均来自独立 Rust WASM 引擎。浏览器以 0.02 秒步长推进平面运动，保留磁场作用时的速度模长。速度、动能和图表来自真实对象状态。</p><p>场线使用 Unity 源码中的淡黄与青色。底图、球体纹理和图标是新绘制的 SVG/CSS。Unity 仓库尚未给出项目美术再分发许可，因此没有复制其纹理、模型或预制体。星云细节与 Unity 原版仍有差别。</p><p>当前没有 Unity 的碰撞/接触、原生 AR、三维刚体或实验保存兼容。质量字段保留 Unity 原始 Rigidbody 数值和 Gram 标签；试验电荷预制体的 5e-6 kg 在界面中显示为 5 µg，求解器仍使用 5e-6 kg。场线疏密与箭头长度是示意，不表示精确通量或绝对比例。</p><p>键盘：Tab 选择工具，更多菜单可聚焦画布。Enter/空格放置，方向键移动元件，Shift + 方向键移动取样点，Delete 删除，Escape 取消。</p>'));
+$("#focus-canvas").addEventListener("click", () => { closeMenus(); state.showProbe = true; canvas.focus(); say("画布已聚焦。Enter / 空格放置，方向键移动元件，Shift + 方向键移动取样点。"); });
+$("#measure-button").addEventListener("click", () => {
+  try { solveFields(); } catch (error) { say(error.message, true); return; }
+  const object = selected(), force = object ? forceOnBody(lastResult, object.id, object.position) : null;
+  const query = lastResult?.fieldQueries[object ? lastResult.selectedIndex : lastResult.probeIndex];
+  const vector = (values) => values?.map((value) => value.toExponential(3)).join(", ") ?? "引擎尚未载入";
+  dialog("场与受力读数", `<p class="readout">E (V/m): (${vector(query?.electricFieldVPerM)})</p><p class="readout">B (T): (${vector(query?.magneticFieldTesla)})</p><p class="readout">F (N): (${vector(force?.forceN)})</p><p class="readout">τ (N·m): (${vector(force?.torqueNm)})</p><p>分量顺序为 X、Y、Z。选中对象处的采样已排除其自身场。</p>`);
+});
+$("#clear-scene").addEventListener("click", () => { state.objects = []; state.time = 0; settings.electricEnabled = false; settings.magneticEnabled = false; setPlot(false); selectObject(null); closeMenus(); setTray(true); fieldDirty = true; });
+async function example() {
+  state.objects = [createClientObject(1, "negative", [-.345,0,0]), createClientObject(2, "magnet", [-.11,0,-.06]), createClientObject(3, "negative-test", [.728,0,.11])];
+  state.objects[2].velocity = [.0134, 0, 0]; state.nextId = 4; state.time = 0;
+  selectObject(3); setPlot(true, "speed"); closeMenus(); await ensureEngine(); solveFields();
+}
+$("#example-button").addEventListener("click", () => example().catch(() => {}));
+for (const key of ["show-lines", "show-forces"]) $("#" + key).addEventListener("change", (event) => { settings[key === "show-lines" ? "showLines" : "showForces"] = event.target.checked; fieldDirty = true; });
+document.addEventListener("keydown", (event) => { if (event.key === "Escape" && !$("#info-dialog").open && event.target !== canvas) { closeMenus(); state.activeTool = "select"; syncTools(); selectObject(null); } });
+new ResizeObserver(resize).observe(scene);
+resize(); requestAnimationFrame(frame);
+// CI uses normal, real engine advancement rather than seeded chart coordinates.
+if (new URLSearchParams(location.search).get("fixture") === "selected") {
+  setPaused(true); example().then(() => { for (let step = 0; step < 250; step++) advance(.02); solveFields(); render(); laboratory.dataset.fixture = "ready"; }).catch(() => {});
+}
