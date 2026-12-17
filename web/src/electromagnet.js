@@ -390,7 +390,3 @@ for (const key of ["show-lines", "show-forces"]) $("#" + key).addEventListener("
 document.addEventListener("keydown", (event) => { if (event.key === "Escape" && !$("#info-dialog").open && event.target !== canvas) { closeMenus(); state.activeTool = "select"; syncTools(); selectObject(null); } });
 new ResizeObserver(resize).observe(scene);
 resize(); requestAnimationFrame(frame);
-// CI uses normal, real engine advancement rather than seeded chart coordinates.
-if (new URLSearchParams(location.search).get("fixture") === "selected") {
-  setPaused(true); example().then(() => { for (let step = 0; step < 250; step++) advance(.02); solveFields(); render(); laboratory.dataset.fixture = "ready"; }).catch(() => {});
-}

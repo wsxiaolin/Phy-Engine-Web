@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
   buildClientRequest,
@@ -12,6 +13,18 @@ import {
 import { DEFAULT_SETTINGS } from "../web/src/electromagnetism/client-scene.js";
 
 const quietSettings = { ...DEFAULT_SETTINGS, showLines: false };
+
+test("normal and legacy fixture URLs start empty; plots only read runtime history", async () => {
+  const source = await readFile(new URL("../web/src/electromagnet.js", import.meta.url), "utf8");
+  assert.match(source, /objects: \[\]/, "the initial scene must contain no injected objects");
+  assert.doesNotMatch(source, /URLSearchParams|fixture/,
+    "query parameters, including the retired fixture parameter, must not seed or advance a scene");
+  assert.doesNotMatch(source, /for\s*\([^)]*step[^)]*;[^)]*;[^)]*\)\s*advance\(/,
+    "startup must not fast-forward a synthetic simulation");
+  assert.match(source, /object\?\.history\.filter/,
+    "the motion plot is sourced from measured runtime samples");
+});
+
 const stationaryForce = (object) => ({ kind: "charge", id: object.id, bodyId: object.id, position: object.position,
   forceN: [0, 0, 0], torqueNm: [0, 0, 0], valid: true });
 function fakeEngine(field) {
