@@ -73,7 +73,7 @@ Push Switch is momentary. Pressing its button surface or holding the **按住按
 
 These behaviors follow `SimpleSwitch.cs`, `AirSwitch.cs`, `SPDTSwitch.cs`, `DPDTSwitch.cs`, `PushSwitch.cs`, `PushTrigger.cs` and `LogicInput.cs` in the Unity project. Spark Gap has no direct switch action in its Unity component and receives no interactive operation. This frontend batch does not change the simulation support set. The checked-in Push Switch and Logic Input GLBs contain an empty inactive button node, so their button geometry keeps the available pose; control state and Logic Input LEDs still update. Switching visible on/off meshes is enabled only when both poses contain geometry.
 
-`tools/component_editor.test.mjs` runs without browser or npm dependencies. It covers the model transitions, pole targets, real App pointer dispatch, terminal/lock guards, momentary release paths, keyboard holds and durable versus simulation snapshots.
+`tools/component_editor.test.mjs` runs without browser or npm dependencies. It covers the model transitions, pole targets, real App pointer dispatch, terminal/lock guards, momentary release paths, keyboard holds and durable versus simulation snapshots. Its Logic Input mesh regression parses the materialized GLB when Git LFS is available. The pinned Circuit WASM job intentionally checks out with `lfs: false`, so that test accepts only the exact tracked LFS pointer for `Logic_Input.glb` (OID `bd45dc20e1288df112bdf0dba5dc200426736557dfdb53e221d61d50a3312db1`, size `1948056`) and then applies the checked-in pose contract: `按钮-开` has no mesh and `按钮-关` has the sole mesh. Arbitrary non-GLB bytes fail the test.
 
 ## Portal embed contract
 

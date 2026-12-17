@@ -1333,10 +1333,10 @@ export class App {
   }
 
   // Refresh whichever component view is currently open after its state changes.
-  refreshInteractionView(el) {
+  refreshInteractionView(el, action) {
     if (this.ui.isSummaryOpen(el.id)) {
       // Keep the captured hold button mounted until pointerup/keyup releases it.
-      if (isMomentary(el.modelId)) return;
+      if (isMomentary(el.modelId) && action === "press") return;
       const focusedAction = document.activeElement?.dataset?.interaction;
       this.showComponentSummary(el);
       if (focusedAction) [...this.ui.componentActions.children].find((button) => button.dataset.interaction === focusedAction)?.focus();
@@ -1360,10 +1360,10 @@ export class App {
       for (const button of this.ui.componentActions.children) {
         if (button.dataset.interaction === "hold") button.setAttribute("aria-pressed", String(!!el.switchPushed));
       }
-      this.refreshInteractionView(el);
+      this.refreshInteractionView(el, action);
     } else {
       this.scheduleSimulate();
-      this.refreshInteractionView(el);
+      this.refreshInteractionView(el, action);
     }
     return true;
   }

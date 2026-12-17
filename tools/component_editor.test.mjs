@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import vm from "node:vm";
 
 // Evaluate just the UI/App definitions with their renderer imports stubbed.
@@ -517,36 +518,82 @@ test("touch taps work and a second touch cancels activation and momentary holds"
 });
 
 test("Logic Input keeps its only available OFF mesh visible when the ON mesh is absent", () => {
-  const bytes = readFileSync(new URL("../build/assets/components/Logic_Input.glb", import.meta.url));
-  assert.equal(bytes.readUInt32LE(0), 0x46546c67, "Logic Input GLB must be materialized");
-  const jsonLength = bytes.readUInt32LE(12);
-  const asset = JSON.parse(bytes.subarray(20, 20 + jsonLength).toString("utf8"));
-  const makeNode = (index) => {
-    const sourceNode = asset.nodes[index];
-    const node = {
-      name: sourceNode.name || "",
-      isMesh: sourceNode.mesh !== undefined,
-      visible: true,
-      children: (sourceNode.children || []).map(makeNode),
-      traverse(visit) { visit(this); this.children.forEach((child) => child.traverse(visit)); },
-    };
-    return node;
+  const expectedPointer = {
+    version: "https://git-lfs.github.com/spec/v1",
+    oid: "bd45dc20e1288df112bdf0dba5dc200426736557dfdb53e221d61d50a3312db1",
+    size: 1948056,
   };
-  const scene = asset.scenes[asset.scene || 0];
-  const roots = scene.nodes.map(makeNode);
+  const expectedPose = {
+    on: { name: "按钮-开", isMesh: false },
+    off: { name: "按钮-关", isMesh: true },
+  };
+  const bytes = readFileSync(new URL("../build/assets/components/Logic_Input.glb", import.meta.url));
+  let pose;
+  const isGlb = bytes.length >= 4 && bytes.subarray(0, 4).toString("ascii") === "glTF";
+  if (isGlb) {
+    assert.equal(bytes.length, expectedPointer.size, "Logic Input GLB size changed");
+    assert.equal(createHash("sha256").update(bytes).digest("hex"), expectedPointer.oid, "Logic Input GLB OID changed");
+    assert.ok(bytes.length >= 20, "Logic Input GLB header is truncated");
+    assert.equal(bytes.readUInt32LE(4), 2, "Logic Input GLB version is invalid");
+    assert.equal(bytes.readUInt32LE(8), bytes.length, "Logic Input GLB length is invalid");
+
+    const chunks = [];
+    for (let offset = 12; offset < bytes.length;) {
+      assert.ok(offset + 8 <= bytes.length, "Logic Input GLB chunk header is truncated");
+      const length = bytes.readUInt32LE(offset);
+      const type = bytes.toString("ascii", offset + 4, offset + 8);
+      const end = offset + 8 + length;
+      assert.equal(length % 4, 0, "Logic Input GLB chunk is not aligned");
+      assert.ok(end <= bytes.length, "Logic Input GLB chunk exceeds the file");
+      chunks.push({ length, type, offset: offset + 8 });
+      offset = end;
+    }
+    assert.equal(chunks.at(-1)?.offset + chunks.at(-1)?.length, bytes.length, "Logic Input GLB chunks do not cover the file");
+    assert.equal(chunks[0]?.type, "JSON", "Logic Input GLB must start with JSON");
+    assert.equal(chunks.filter(({ type }) => type === "JSON").length, 1, "Logic Input GLB must contain one JSON chunk");
+    const jsonChunk = chunks[0];
+    const asset = JSON.parse(bytes.subarray(jsonChunk.offset, jsonChunk.offset + jsonChunk.length).toString("utf8"));
+    assert.equal(asset.asset?.version, "2.0", "Logic Input GLB asset version is invalid");
+    assert.ok(Array.isArray(asset.nodes), "Logic Input GLB nodes are missing");
+    const buttonNodes = asset.nodes.filter((node) => ["按钮-开", "按钮-关"].includes(node?.name));
+    assert.deepEqual(buttonNodes.map(({ name }) => name).sort(), ["按钮-关", "按钮-开"]);
+    const nodeByName = new Map(buttonNodes.map((node) => [node.name, node]));
+    const offNode = nodeByName.get("按钮-关");
+    assert.ok(Number.isInteger(offNode.mesh), "Logic Input OFF button mesh is missing");
+    assert.ok(Array.isArray(asset.meshes) && offNode.mesh < asset.meshes.length, "Logic Input OFF button mesh index is invalid");
+    pose = {
+      on: { name: "按钮-开", isMesh: nodeByName.get("按钮-开").mesh !== undefined },
+      off: { name: "按钮-关", isMesh: offNode.mesh !== undefined },
+    };
+  } else {
+    // The pinned WASM workflow deliberately checks out with lfs: false. Accept
+    // only this exact, tracked Git LFS pointer and use the checked-in pose
+    // contract below. Arbitrary non-GLB bytes must fail this validation.
+    const pointer = bytes.toString("utf8");
+    const match = /^version ([^\n]+)\noid sha256:([0-9a-f]{64})\nsize ([0-9]+)\n$/.exec(pointer);
+    assert.ok(match, "Logic Input asset must be a GLB or an exact Git LFS pointer");
+    assert.equal(pointer, `version ${expectedPointer.version}\noid sha256:${expectedPointer.oid}\nsize ${expectedPointer.size}\n`);
+    assert.equal(match[1], expectedPointer.version);
+    assert.equal(match[2], expectedPointer.oid);
+    assert.equal(Number(match[3]), expectedPointer.size);
+    pose = expectedPose;
+  }
+  assert.deepEqual(pose, expectedPose);
+
+  const makeNode = ({ name, isMesh }) => ({
+    name,
+    isMesh,
+    visible: true,
+    children: [],
+    traverse(visit) { visit(this); },
+  });
+  const onButton = makeNode(pose.on);
+  const offButton = makeNode(pose.off);
   const group = {
-    children: roots,
     getObjectByName(name) {
-      let found = null;
-      const visit = (node) => { if (!found && node.name === name) found = node; };
-      roots.forEach((root) => root.traverse(visit));
-      return found;
+      return { "按钮-开": onButton, "按钮-关": offButton }[name];
     },
   };
-  const onButton = group.getObjectByName("按钮-开");
-  const offButton = group.getObjectByName("按钮-关");
-  assert.ok(onButton);
-  assert.ok(offButton);
   assert.equal(onButton.isMesh, false);
   assert.equal(offButton.isMesh, true);
   for (const active of [true, false]) {
@@ -554,7 +601,7 @@ test("Logic Input keeps its only available OFF mesh visible when the ON mesh is 
     assert.equal(offButton.visible, true);
   }
   assert.match(source("app.js"), /if \(input\) setPosePairVisibility\(g, "按钮-开", "按钮-关", on\)/);
-  const onMesh = { name: "按钮-开", isMesh: true, visible: true, traverse(visit) { visit(this); } };
+  const onMesh = makeNode({ name: "按钮-开", isMesh: true });
   group.getObjectByName = (name) => ({ "按钮-开": onMesh, "按钮-关": offButton })[name];
   assert.equal(context.setPosePairVisibility(group, "按钮-开", "按钮-关", true), true);
   assert.equal(onMesh.visible, true);
@@ -585,8 +632,9 @@ test("interactions refresh details and preserve the summary hold control during 
 
   const summary = interactionApp("Push Switch", { 开关: 0, 默认开关: 0 }, { summaryOpen: true });
   summary.app.toggleInteractive(summary.el.id, "press");
-  summary.app.toggleInteractive(summary.el.id, "release");
   assert.equal(summary.summaryRefreshes(), 0);
+  summary.app.toggleInteractive(summary.el.id, "release");
+  assert.equal(summary.summaryRefreshes(), 1);
   assert.equal(summary.inspectorRefreshes(), 0);
   assert.equal(summary.el.switchPushed, false);
 });
