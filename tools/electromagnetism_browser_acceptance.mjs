@@ -241,12 +241,17 @@ async function run() {
   record("pause, resume, and rate control", { changedRate, restoredRate: await rateSlider.inputValue() });
 
   // Locking freezes the selected object's motion; unlocking lets it run and rebuilds its history.
-  const objectPositionBeforeLock = await desktopPage.locator('#property-content input[aria-label="X 位置"]').inputValue();
+  const objectPositionBeforeLock = Number(await desktopPage.locator('#property-content input[aria-label="X 位置"]').inputValue());
   await desktopPage.locator("#lock-button").click();
   assert.equal(await desktopPage.locator("#lock-button").getAttribute("aria-pressed"), "true");
   assert.match((await desktopPage.locator("#speed-readout").textContent()) ?? "", /0/);
+  const lockedPosition = Number(await desktopPage.locator('#property-content input[aria-label="X 位置"]').inputValue());
+  assert.ok(Math.abs(lockedPosition - objectPositionBeforeLock) < 1e-4,
+    `locking should preserve the current numeric position (${objectPositionBeforeLock} → ${lockedPosition})`);
   await desktopPage.waitForTimeout(250);
-  assert.equal(await desktopPage.locator('#property-content input[aria-label="X 位置"]').inputValue(), objectPositionBeforeLock);
+  const stillLockedPosition = Number(await desktopPage.locator('#property-content input[aria-label="X 位置"]').inputValue());
+  assert.ok(Math.abs(stillLockedPosition - lockedPosition) < 1e-4,
+    `locked object position must stay fixed (${lockedPosition} → ${stillLockedPosition})`);
   await desktopPage.locator("#lock-button").click();
   assert.equal(await desktopPage.locator("#lock-button").getAttribute("aria-pressed"), "false");
   await desktopPage.locator("#property-content summary").click();
