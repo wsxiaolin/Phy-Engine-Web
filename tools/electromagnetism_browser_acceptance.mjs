@@ -1,0 +1,309 @@
+#!/usr/bin/env node
+import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const { chromium } = require("../web/node_modules/playwright");
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const webRoot = path.join(root, "web");
+const artifactDirectory = path.resolve(process.env.ARTIFACT_DIR ?? path.join(root, "artifacts/electromagnetism-browser"));
+const baseUrl = process.env.ELECTROMAGNETISM_PREVIEW_URL ?? "http://127.0.0.1:4173/electromagnet.html";
+const report = {
+  startedAt: new Date().toISOString(),
+  referenceImages: [
+    "8b6cef666f5ce4ebd2622389921fcfcb97f4bd51872f7bbfc819d75081d1d38a (1920x1200): selected negative test charge, 5 µg metadata, and speed-time plot",
+    "b388fd927ce21cb4eb66cd3ad02adc1a8e20747bc6d15d1a3ccadd860527151b (1920x1200): empty scene and exact tray ordering",
+  ],
+  checks: [],
+  pageErrors: [],
+  consoleErrors: [],
+  requestFailures: [],
+  previewLog: "",
+  status: "running",
+};
+let preview;
+let browser;
+let desktopPage;
+
+function record(name, details = {}) {
+  report.checks.push({ name, ...details });
+  console.log(`PASS ${name}${Object.keys(details).length ? ` ${JSON.stringify(details)}` : ""}`);
+}
+
+function visibleText(texts) {
+  return texts.map((text) => text.trim()).filter(Boolean);
+}
+
+async function waitForPreview() {
+  const deadline = Date.now() + 30_000;
+  let lastError;
+  while (Date.now() < deadline) {
+    if (preview.exitCode != null) throw new Error(`Vite preview exited early (${preview.exitCode}):\n${report.previewLog}`);
+    try {
+      const response = await fetch(baseUrl);
+      if (response.ok) return;
+      lastError = new Error(`Preview returned HTTP ${response.status}`);
+    } catch (error) {
+      lastError = error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`Vite preview was not ready: ${lastError?.message ?? "timeout"}\n${report.previewLog}`);
+}
+
+async function canvasPoint(page, x, z) {
+  const bounds = await page.locator("#scene").boundingBox();
+  assert.ok(bounds, "scene must have a visible layout box");
+  const scale = Math.min(bounds.width / 3, bounds.height / 2);
+  return { x: bounds.x + bounds.width / 2 + x * scale, y: bounds.y + bounds.height / 2 - z * scale };
+}
+
+async function clickWorld(page, x, z) {
+  const point = await canvasPoint(page, x, z);
+  await page.mouse.click(point.x, point.y);
+}
+
+async function dragWorld(page, fromX, fromZ, toX, toZ) {
+  const start = await canvasPoint(page, fromX, fromZ);
+  const finish = await canvasPoint(page, toX, toZ);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move((start.x + finish.x) / 2, (start.y + finish.y) / 2, { steps: 4 });
+  await page.mouse.move(finish.x, finish.y, { steps: 6 });
+  await page.mouse.up();
+}
+
+async function screenshot(page, name) {
+  const destination = path.join(artifactDirectory, name);
+  await page.screenshot({ path: destination, fullPage: false, animations: "disabled" });
+  record("screenshot", { file: name, viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight })) });
+}
+
+async function waitForCanvas(page) {
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector("#field-canvas");
+    return canvas && canvas.width > 0 && canvas.height > 0;
+  });
+}
+
+async function assertEmptyStartup(page, label) {
+  assert.equal(await page.locator("#tool-tray").isVisible(), true, `${label}: empty scene starts with the component tray open`);
+  assert.equal(await page.locator("#property-panel").isVisible(), false, `${label}: no object is selected at startup`);
+  await page.waitForTimeout(350);
+  assert.equal(await page.locator("#laboratory").getAttribute("data-simulation-time"), null,
+    `${label}: an empty scene must not advance synthetic simulation time`);
+  record("empty startup", { label });
+}
+
+async function run() {
+  await mkdir(artifactDirectory, { recursive: true });
+  const viteCli = path.join(webRoot, "node_modules/vite/bin/vite.js");
+  preview = spawn(process.execPath, [viteCli, "preview", "--host", "127.0.0.1", "--port", "4173", "--strictPort"], {
+    cwd: webRoot,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  preview.stdout.on("data", (chunk) => { report.previewLog += chunk.toString(); });
+  preview.stderr.on("data", (chunk) => { report.previewLog += chunk.toString(); });
+  await waitForPreview();
+
+  browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
+  const desktopContext = await browser.newContext({ viewport: { width: 1920, height: 1200 }, deviceScaleFactor: 1 });
+  desktopPage = await desktopContext.newPage();
+  desktopPage.on("pageerror", (error) => report.pageErrors.push(error.stack ?? error.message));
+  desktopPage.on("console", (message) => {
+    if (message.type() === "error") report.consoleErrors.push(message.text());
+  });
+  desktopPage.on("requestfailed", (request) => report.requestFailures.push({ url: request.url(), error: request.failure()?.errorText }));
+
+  await desktopPage.goto(baseUrl, { waitUntil: "networkidle", timeout: 30_000 });
+  await waitForCanvas(desktopPage);
+  assert.equal(await desktopPage.evaluate(() => [innerWidth, innerHeight].join("x")), "1920x1200");
+  await assertEmptyStartup(desktopPage, "normal URL");
+  const legacyUrl = new URL(baseUrl);
+  legacyUrl.searchParams.set("fixture", "selected");
+  await desktopPage.goto(legacyUrl.toString(), { waitUntil: "networkidle", timeout: 30_000 });
+  await waitForCanvas(desktopPage);
+  await assertEmptyStartup(desktopPage, "legacy ?fixture=selected URL");
+  await desktopPage.goto(baseUrl, { waitUntil: "networkidle", timeout: 30_000 });
+  await waitForCanvas(desktopPage);
+  assert.equal(await desktopPage.evaluate(() => [innerWidth, innerHeight].join("x")), "1920x1200");
+  assert.deepEqual(visibleText(await desktopPage.locator('[role="tab"]').allTextContents()), ["静电场", "静磁场"]);
+  const electricOrder = await desktopPage.locator("#electrostatic-tools [data-tool]").evaluateAll((nodes) => nodes.map((node) => node.dataset.tool));
+  assert.deepEqual(electricOrder, ["negative", "negative-test", "positive", "positive-test", "uniform-electric"]);
+  const magneticTab = desktopPage.locator("#magnetostatic-tab");
+  await magneticTab.click();
+  assert.equal(await magneticTab.getAttribute("aria-selected"), "true");
+  assert.equal(await desktopPage.locator("#magnetostatic-tools").isVisible(), true);
+  const magneticOrder = await desktopPage.locator("#magnetostatic-tools [data-tool]").evaluateAll((nodes) => nodes.map((node) => node.dataset.tool));
+  assert.deepEqual(magneticOrder, ["magnet", "compass", "uniform-magnetic"]);
+  await desktopPage.locator("#electrostatic-tab").click();
+  record("tray tab sequence and card ordering", { electricOrder, magneticOrder });
+  await screenshot(desktopPage, "01-empty-tray-1920x1200.png");
+
+  const mobileContext = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    deviceScaleFactor: 2,
+    isMobile: true,
+    hasTouch: true,
+  });
+  const mobilePage = await mobileContext.newPage();
+  mobilePage.on("pageerror", (error) => report.pageErrors.push(error.stack ?? error.message));
+  await mobilePage.goto(baseUrl, { waitUntil: "networkidle", timeout: 30_000 });
+  await mobilePage.evaluate(() => document.fonts.ready);
+  assert.equal(await mobilePage.locator("#tool-tray").isVisible(), true, "mobile scene keeps the tool tray available");
+  record("mobile layout", { viewport: await mobilePage.evaluate(() => ({ width: innerWidth, height: innerHeight })) });
+  await screenshot(mobilePage, "02-mobile-empty-tray.png");
+  await mobileContext.close();
+
+  // Build the comparison scene through the same visible placement controls a user has.
+  await desktopPage.locator('[data-tool="negative"]').click();
+  await desktopPage.locator("#add-button").click();
+  await desktopPage.waitForFunction(() => document.querySelector("#tool-tray").hidden);
+  await clickWorld(desktopPage, -0.72, 0.18);
+  await desktopPage.waitForFunction(() => document.querySelector("#laboratory").dataset.engine === "ready", null, { timeout: 30_000 });
+  assert.equal((await desktopPage.locator("#selected-name").textContent())?.trim(), "负电荷");
+  record("place real negative source", { engine: await desktopPage.locator("#laboratory").getAttribute("data-engine-version") });
+
+  // Drag the locked source as Unity's selected draggable object can be moved.
+  await desktopPage.locator("#property-content summary").click();
+  const sourceBefore = Number(await desktopPage.locator('#property-content input[aria-label="X 位置"]').inputValue());
+  await dragWorld(desktopPage, -0.72, 0.18, -0.64, 0.18);
+  const sourceAfter = Number(await desktopPage.locator('#property-content input[aria-label="X 位置"]').inputValue());
+  assert.ok(Math.abs(sourceAfter - sourceBefore) > 0.05, `drag must move source position (${sourceBefore} → ${sourceAfter})`);
+  record("drag source object", { beforeX: sourceBefore, afterX: sourceAfter });
+
+  // Place a locked bar magnet from the second tab, then add a free negative test charge.
+  await desktopPage.locator("#add-button").click();
+  await desktopPage.locator("#magnetostatic-tab").click();
+  await desktopPage.locator('[data-tool="magnet"]').click();
+  await desktopPage.locator("#add-button").click();
+  await desktopPage.waitForFunction(() => document.querySelector("#tool-tray").hidden);
+  await clickWorld(desktopPage, 0, -0.32);
+  await desktopPage.waitForFunction(() => document.querySelector("#laboratory").dataset.engine === "ready");
+  assert.equal((await desktopPage.locator("#selected-name").textContent())?.trim(), "条形磁铁");
+  assert.equal(await desktopPage.locator("#lock-button").getAttribute("aria-pressed"), "true");
+  record("place locked bar magnet");
+
+  await desktopPage.locator("#add-button").click();
+  await desktopPage.locator("#electrostatic-tab").click();
+  await desktopPage.locator('[data-tool="negative-test"]').click();
+  await desktopPage.locator("#add-button").click();
+  await desktopPage.waitForFunction(() => document.querySelector("#tool-tray").hidden);
+  await clickWorld(desktopPage, 0.72, 0.12);
+  await desktopPage.waitForFunction(() => document.querySelector("#laboratory").dataset.engine === "ready");
+  assert.equal((await desktopPage.locator("#selected-name").textContent())?.trim(), "负试验电荷");
+  assert.equal(await desktopPage.locator("#lock-button").getAttribute("aria-pressed"), "false");
+
+  // Exercise the actual metadata editor with its source value, then give the body a real initial velocity.
+  const massInput = desktopPage.locator('#property-content input[aria-label="质量"]');
+  const massValue = await massInput.inputValue();
+  assert.equal(massValue, "5", "the test-charge metadata should show the source value 5");
+  assert.equal(await desktopPage.locator("#property-content .edit-unit").first().textContent(), "µg");
+  await massInput.fill(massValue);
+  await massInput.press("Tab");
+  await desktopPage.locator("#property-content summary").click();
+  const velocityInput = desktopPage.locator('#property-content input[aria-label="X 初速度"]');
+  await velocityInput.fill("0.0134");
+  await velocityInput.press("Tab");
+  assert.equal(await desktopPage.locator('#property-content input[aria-label="X 初速度"]').inputValue(), "0.0134");
+  record("edit test-charge mass and initial velocity", { mass: massValue, vxMetersPerSecond: "0.0134" });
+
+  // Verify pause, resume, and the simulation-rate slider through real user events.
+  await desktopPage.waitForFunction(() => Number(document.querySelector("#laboratory").dataset.simulationTime) > 0.2, null, { timeout: 10_000 });
+  const pauseButton = desktopPage.locator("#pause-button");
+  await pauseButton.click();
+  assert.equal(await pauseButton.getAttribute("aria-pressed"), "true");
+  const pausedAt = Number(await desktopPage.locator("#laboratory").getAttribute("data-simulation-time"));
+  await desktopPage.waitForTimeout(350);
+  const stillPausedAt = Number(await desktopPage.locator("#laboratory").getAttribute("data-simulation-time"));
+  assert.equal(stillPausedAt, pausedAt, "simulation time must stay fixed while paused");
+  await pauseButton.click();
+  assert.equal(await pauseButton.getAttribute("aria-pressed"), "false");
+  await desktopPage.waitForFunction((previous) => Number(document.querySelector("#laboratory").dataset.simulationTime) > previous, pausedAt, { timeout: 5_000 });
+
+  await desktopPage.locator("#speed-button").click();
+  const rateSlider = desktopPage.locator("#simulation-rate");
+  const sliderBox = await rateSlider.boundingBox();
+  assert.ok(sliderBox, "simulation rate slider must be visible");
+  await desktopPage.mouse.click(sliderBox.x + sliderBox.width * 0.72, sliderBox.y + sliderBox.height / 2);
+  const changedRate = Number(await rateSlider.inputValue());
+  assert.ok(changedRate > 0.5 && changedRate < 0.95, `slider click must change rate from 1 (${changedRate})`);
+  assert.match((await desktopPage.locator("#simulation-rate-label").textContent()) ?? "", /s\/s/);
+  await rateSlider.focus();
+  await desktopPage.keyboard.press("End");
+  assert.equal(await rateSlider.inputValue(), "1", "keyboard End restores maximum simulation speed");
+  await desktopPage.locator("#speed-button").click();
+  record("pause, resume, and rate control", { changedRate, restoredRate: await rateSlider.inputValue() });
+
+  // Locking freezes the selected object's motion; unlocking lets it run and rebuilds its history.
+  const objectPositionBeforeLock = await desktopPage.locator('#property-content input[aria-label="X 位置"]').inputValue();
+  await desktopPage.locator("#lock-button").click();
+  assert.equal(await desktopPage.locator("#lock-button").getAttribute("aria-pressed"), "true");
+  assert.match((await desktopPage.locator("#speed-readout").textContent()) ?? "", /0/);
+  await desktopPage.waitForTimeout(250);
+  assert.equal(await desktopPage.locator('#property-content input[aria-label="X 位置"]').inputValue(), objectPositionBeforeLock);
+  await desktopPage.locator("#lock-button").click();
+  assert.equal(await desktopPage.locator("#lock-button").getAttribute("aria-pressed"), "false");
+  await desktopPage.locator("#property-content summary").click();
+  const resumedVelocity = desktopPage.locator('#property-content input[aria-label="X 初速度"]');
+  await resumedVelocity.fill("0.0134");
+  await resumedVelocity.press("Tab");
+  record("lock and unlock selected test charge");
+
+  await desktopPage.locator('#property-content [data-plot="speed"]').click();
+  await desktopPage.locator("#plot-panel").waitFor({ state: "visible" });
+  await desktopPage.waitForFunction(() => Number(document.querySelector("#laboratory").dataset.simulationTime) >= 25, null, { timeout: 60_000 });
+  await desktopPage.waitForFunction(() => {
+    const curve = document.querySelector("#motion-plot path.curve");
+    return curve && (curve.getAttribute("d")?.match(/L/g)?.length ?? 0) >= 10;
+  }, null, { timeout: 15_000 });
+  const curvePath = await desktopPage.locator("#motion-plot path.curve").getAttribute("d");
+  assert.ok(curvePath && curvePath.startsWith("M") && (curvePath.match(/L/g)?.length ?? 0) >= 10,
+    "the graph must contain a sampled, multi-point motion history");
+  assert.equal((await desktopPage.locator("#selected-name").textContent())?.trim(), "负试验电荷");
+  assert.equal(await desktopPage.locator("#motion-plot").getAttribute("aria-label"), "速度-时间实测曲线");
+  record("real Rust-backed plot samples", {
+    simulationTime: await desktopPage.locator("#laboratory").getAttribute("data-simulation-time"),
+    curveSegments: curvePath.match(/L/g)?.length ?? 0,
+    engine: await desktopPage.locator("#laboratory").getAttribute("data-engine-version"),
+  });
+  await screenshot(desktopPage, "03-selected-test-charge-real-curve-1920x1200.png");
+
+  assert.deepEqual(report.pageErrors, [], "browser must not raise pageerror");
+  report.status = "passed";
+  await desktopContext.close();
+}
+
+async function finish() {
+  if (browser) await browser.close().catch(() => {});
+  if (preview && preview.exitCode == null) {
+    preview.kill("SIGTERM");
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 2_000);
+      preview.once("exit", () => { clearTimeout(timer); resolve(); });
+    });
+  }
+  report.previewLog = report.previewLog.slice(-20_000);
+  report.endedAt = new Date().toISOString();
+  await mkdir(artifactDirectory, { recursive: true });
+  await writeFile(path.join(artifactDirectory, "acceptance-report.json"), `${JSON.stringify(report, null, 2)}\n`);
+}
+
+try {
+  await run();
+} catch (error) {
+  report.status = "failed";
+  report.failure = error.stack ?? String(error);
+  if (desktopPage) {
+    await desktopPage.screenshot({ path: path.join(artifactDirectory, "failure-desktop.png"), fullPage: false }).catch(() => {});
+  }
+  console.error(report.failure);
+  process.exitCode = 1;
+} finally {
+  await finish();
+}
