@@ -141,6 +141,16 @@ const appSource = await readFile(path.join(root, "web/src/electromagnet.js"), "u
 assert.match(pageSource, /id="focus-canvas"/, "page offers a keyboard-accessible canvas focus control");
 assert.match(pageSource, /aria-describedby="canvas-help"/, "canvas announces its keyboard instructions");
 assert.match(pageSource, /Shift \+ 方向键移动取样点/, "visible keyboard help documents probe movement");
+assert.match(appSource, /import \{ canvasKeyAction \} from "\.\/electromagnetism\/canvas-keyboard\.js";/,
+  "the page uses the shared keyboard action translator");
 assert.match(appSource, /canvas\.addEventListener\("keydown"/, "focused canvas handles keyboard input");
-assert.match(appSource, /addObjectAt\(action\.objectType, probePosition\)/, "keyboard placement uses the shared object creator");
+assert.match(appSource, /function addObjectAt\(type, position\)/, "placement goes through the bounded object creator");
+assert.match(appSource, /createClientObject\(state\.nextId\+\+, type, position\)/,
+  "object creation allocates a client object id through the shared creator");
+assert.match(appSource, /const action = canvasKeyAction\([\s\S]*?action\.type === "place-object"[\s\S]*?addObjectAt\(action\.objectType, state\.probe\)/,
+  "canvas keyboard placement translates an action then calls addObjectAt at the probe");
+assert.match(appSource, /state\.objects\.length >= MAX_OBJECTS/,
+  "placement retains the maximum object guard");
+assert.match(appSource, /filter\(\(object\) => object\.type === "magnet"\)\.length >= MAX_MAGNETS/,
+  "placement retains the maximum magnet guard");
 console.log(`Electromagnetism API smoke passed (engine ${engine.version}; circuit and Rust WASM assets copied).`);
