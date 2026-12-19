@@ -89,6 +89,20 @@ async function screenshotCanvas(page, name) {
   record("scene canvas screenshot", { file: name, size: await page.locator("#field-canvas").evaluate((canvas) => ({ width: canvas.width, height: canvas.height })) });
 }
 
+async function readProbeVector(page, index) {
+  await page.locator("#menu-button").click();
+  await page.locator("#measure-button").click();
+  const line = await page.locator("#dialog-content .readout").nth(index).textContent();
+  const components = line?.match(/[-+]?\d\.\d+e[-+]?\d+/gi)?.map(Number) ?? [];
+  assert.equal(components.length, 3, `expected a real three-component Rust readout, got ${line}`);
+  await page.locator('#info-dialog button[aria-label="关闭说明"]').click();
+  return components;
+}
+
+async function canvasPixels(page) {
+  return page.locator("#field-canvas").evaluate((canvas) => canvas.toDataURL("image/png"));
+}
+
 async function waitForCanvas(page) {
   await page.evaluate(() => document.fonts.ready);
   await page.waitForFunction(() => {
@@ -193,6 +207,12 @@ async function run() {
   await desktopPage.waitForFunction(() => document.querySelector("#laboratory").dataset.engine === "ready");
   assert.equal((await desktopPage.locator("#selected-name").textContent())?.trim(), "条形磁铁");
   assert.equal(await desktopPage.locator("#lock-button").getAttribute("aria-pressed"), "true");
+  const probe = { x: .85, z: .45 };
+  await clickWorld(desktopPage, probe.x, probe.z);
+  assert.equal(await desktopPage.locator("#property-panel").isVisible(), false);
+  const magneticFieldBeforeRotation = await readProbeVector(desktopPage, 1);
+  await clickWorld(desktopPage, 0, -.32);
+  assert.equal((await desktopPage.locator("#selected-name").textContent())?.trim(), "条形磁铁");
   const magnetAngle = desktopPage.locator('#property-content input[aria-label="轴角"]');
   assert.equal(await magnetAngle.inputValue(), "180");
   const magnetBeforeRotation = await desktopPage.locator("#field-canvas").screenshot();
@@ -205,8 +225,42 @@ async function run() {
   assert.notDeepEqual(magnetAfterRotation, magnetBeforeRotation,
     "the locked magnet and its recomputed real field lines must visibly rotate after editing the axis");
   await writeFile(path.join(artifactDirectory, "03b-magnet-axis-after-rotation.png"), magnetAfterRotation);
-  record("edit locked magnet axis and recompute field", { degrees: 90, rustEngine: await desktopPage.locator("#laboratory").getAttribute("data-engine-version") });
+  await clickWorld(desktopPage, probe.x, probe.z);
+  const magneticFieldAfterRotation = await readProbeVector(desktopPage, 1);
+  const magneticFieldDelta = Math.hypot(...magneticFieldBeforeRotation.map((value, index) => value - magneticFieldAfterRotation[index]));
+  assert.ok(magneticFieldDelta > 1e-15,
+    `editing the magnet axis must update the actual Rust B sample (${magneticFieldBeforeRotation} → ${magneticFieldAfterRotation})`);
+  record("edit locked magnet axis and recompute field", { degrees: 90, rustEngine: await desktopPage.locator("#laboratory").getAttribute("data-engine-version"), fieldDeltaTesla: magneticFieldDelta });
   record("place locked bar magnet");
+
+  await desktopPage.locator("#add-button").click();
+  await desktopPage.locator("#magnetostatic-tab").click();
+  await desktopPage.locator('[data-tool="compass"]').click();
+  await desktopPage.locator("#add-button").click();
+  await clickWorld(desktopPage, 1.1, .65);
+  await desktopPage.waitForFunction(() => document.querySelector("#laboratory").dataset.selectedBody === "compass", null, { timeout: 10_000 });
+  assert.equal((await desktopPage.locator("#selected-name").textContent())?.trim(), "指南针");
+  assert.equal(await desktopPage.locator("#lock-button").getAttribute("aria-pressed"), "true");
+  const compassAngle = desktopPage.locator('#property-content input[aria-label="指针方向"]');
+  const initialCompassAngle = Number(await compassAngle.inputValue());
+  const compassStartTime = Number(await desktopPage.locator("#laboratory").getAttribute("data-simulation-time"));
+  await desktopPage.waitForFunction(({ previousTime, previousAngle }) => {
+    const laboratory = document.querySelector("#laboratory");
+    const angle = Number(document.querySelector('#property-content input[aria-label="指针方向"]')?.value);
+    return Number(laboratory.dataset.simulationTime) > previousTime + .15 && Number.isFinite(angle) && Math.abs(angle - previousAngle) > .1;
+  }, { previousTime: compassStartTime, previousAngle: initialCompassAngle }, { timeout: 10_000 });
+  const animatedCompassAngle = Number(await compassAngle.inputValue());
+  assert.ok(animatedCompassAngle >= 0 && animatedCompassAngle < 360,
+    `animated compass angle should be normalized for display: ${animatedCompassAngle}`);
+  await compassAngle.focus();
+  await compassAngle.fill("270");
+  const focusedAngle = await compassAngle.inputValue();
+  const focusedAt = Number(await desktopPage.locator("#laboratory").getAttribute("data-simulation-time"));
+  await desktopPage.waitForFunction((previous) => Number(document.querySelector("#laboratory").dataset.simulationTime) > previous + .15, focusedAt, { timeout: 5_000 });
+  assert.equal(await compassAngle.inputValue(), focusedAngle,
+    "animation frames must not overwrite a focused compass angle editor");
+  await compassAngle.press("Tab");
+  record("animated Compass readout and protected focused editor", { before: initialCompassAngle, animated: animatedCompassAngle, focusedValue: focusedAngle });
 
   // Freeze the scene while checking a real Rust force on a zero-velocity test charge.
   const pauseButton = desktopPage.locator("#pause-button");
@@ -234,20 +288,24 @@ async function run() {
   assert.ok(forceComponents.some((component) => component !== 0), `stationary test charge needs a non-zero Rust force sample: ${forceReadout}`);
   assert.equal(await desktopPage.locator('#property-content input[aria-label="X 初速度"]').inputValue(), "0");
   await desktopPage.locator('#info-dialog button[aria-label="关闭说明"]').click();
-  const stationaryForceCanvas = await desktopPage.locator("#field-canvas").screenshot();
+  const stationaryForcePixels = await canvasPixels(desktopPage);
   await screenshotCanvas(desktopPage, "05a-stationary-charge-with-rust-force-arrow.png");
   const showForces = desktopPage.locator("#show-forces");
   assert.equal(await showForces.isChecked(), true);
   await desktopPage.locator("#menu-button").click();
   await showForces.uncheck();
+  await desktopPage.locator("#menu-button").click();
   await desktopPage.waitForTimeout(150);
-  const stationaryNoForceCanvas = await desktopPage.locator("#field-canvas").screenshot();
-  assert.notDeepEqual(stationaryNoForceCanvas, stationaryForceCanvas,
-    "the stationary zero-velocity test charge must render its real non-zero Rust force direction");
-  await writeFile(path.join(artifactDirectory, "05b-stationary-charge-with-forces-hidden.png"), stationaryNoForceCanvas);
+  assert.equal(await desktopPage.locator("#experiment-menu").isVisible(), false);
+  const stationaryNoForcePixels = await canvasPixels(desktopPage);
+  assert.notEqual(stationaryNoForcePixels, stationaryForcePixels,
+    "the raw canvas pixels must change when the zero-velocity Rust force arrow is hidden");
+  await screenshotCanvas(desktopPage, "05b-stationary-charge-with-forces-hidden.png");
+  await desktopPage.locator("#menu-button").click();
   await showForces.check();
   await desktopPage.locator("#menu-button").click();
   await desktopPage.waitForTimeout(150);
+  assert.equal(await desktopPage.locator("#experiment-menu").isVisible(), false);
   record("zero-velocity charge displays real Rust force independently", { engine: await desktopPage.locator("#laboratory").getAttribute("data-engine-version") });
 
   // Exercise the actual metadata editor with its source value, then give the body a real initial velocity.

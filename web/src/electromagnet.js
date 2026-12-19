@@ -47,6 +47,7 @@ function format(value, unit, prefixes = [[1, ""]]) {
 }
 const speedFormat = (value) => format(value, "m/s", [[1, ""], [.01, "c"], [.001, "m"]]);
 const energyFormat = (value) => format(value, "J", [[1, ""], [1e-3, "m"], [1e-6, "µ"], [1e-9, "n"], [1e-12, "p"]]);
+const normalizeDegrees = (value) => ((value % 360) + 360) % 360;
 const display = (formatted) => `<span>${formatted.value}</span><span class="unit">${formatted.unit}</span>`;
 function closeMenus() { for (const id of ["speed", "experiment"]) $(`#${id}-menu`).hidden = true; $("#speed-button").setAttribute("aria-expanded", "false"); $("#menu-button").setAttribute("aria-expanded", "false"); }
 function setTray(open) { $("#tool-tray").hidden = !open; $("#add-button").setAttribute("aria-expanded", String(open)); }
@@ -132,8 +133,8 @@ function updateInspector() {
     const mass = sourceMassDisplay(object.massKg);
     let properties = editRow("质量", "massKg", mass.value, mass.unit, mass.min, mass.max);
     if (MODELS[object.type].kind === "charge" && !MODELS[object.type].test) properties += editRow("电荷强度", "chargeC", Number((object.chargeC * 1e6).toPrecision(8)), "µC", -1, 1);
-    if (object.type === "magnet") properties += `${editRow("轴角", "angleDegrees", object.angleDegrees, "°", -360, 360, 1)}<p class="property-hint">N 端沿角度方向；修改角度后会重新计算磁场。</p>`;
-    if (object.type === "compass") properties += editRow("指针方向", "angleDegrees", object.angleDegrees, "°", -360, 360, 1);
+    if (object.type === "magnet") properties += `${editRow("轴角", "angleDegrees", object.angleDegrees, "°", -360, 360, "any")}<p class="property-hint">N 端沿角度方向；修改角度后会重新计算磁场。</p>`;
+    if (object.type === "compass") properties += editRow("指针方向", "angleDegrees", object.angleDegrees, "°", -360, 360, "any");
     html += group(MODELS[object.type].kind === "charge" ? "电荷性质" : "磁体性质", properties);
     html += `<details class="property-advanced"><summary>位置与初速度</summary><label>X / m<input data-property="x" aria-label="X 位置" type="number" step="any" value="${object.position[0].toFixed(4)}" required/></label><label>Z / m<input data-property="z" aria-label="Z 位置" type="number" step="any" value="${object.position[2].toFixed(4)}" required/></label><label>vₓ / (m/s)<input data-property="vx" aria-label="X 初速度" type="number" min="-1000" max="1000" step="any" value="${object.velocity[0]}" required/></label><label>v_z / (m/s)<input data-property="vz" aria-label="Z 初速度" type="number" min="-1000" max="1000" step="any" value="${object.velocity[2]}" required/></label></details>`;
     $("#property-content").dataset.massMultiplier = String(mass.multiplier);
@@ -150,7 +151,8 @@ function updateMeasurements() {
   if (!object) return;
   if ($("#speed-readout")) $("#speed-readout").innerHTML = display(speedFormat(object.locked ? 0 : Math.hypot(...object.velocity)));
   if ($("#energy-readout")) $("#energy-readout").innerHTML = display(energyFormat(object.locked ? 0 : kineticEnergy(object)));
-  if ($("#needle-readout")) $("#needle-readout").textContent = `${((object.angleDegrees % 360 + 360) % 360).toFixed(1)}°`;
+  const angleInput = $("#property-content input[data-property=\"angleDegrees\"]");
+  if (angleInput && document.activeElement !== angleInput) angleInput.value = normalizeDegrees(object.angleDegrees).toFixed(1);
   for (const [axis, property] of [[0, "x"], [2, "z"]]) {
     const input = $(`#property-content input[data-property="${property}"]`);
     if (input && document.activeElement !== input) input.value = object.position[axis].toFixed(4);
