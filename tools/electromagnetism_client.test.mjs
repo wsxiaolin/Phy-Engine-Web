@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
   buildClientRequest,
+  bodyVectorIndicators,
+  compassScreenDirection,
   createClientObject,
   forceOnBody,
   kineticEnergy,
@@ -67,6 +69,73 @@ test("Rust electric field advances a free test charge and records real energy sa
   assert.ok(Math.abs(electron.history[0].energy - kineticEnergy(electron)) < 1e-30);
 });
 
+test("compass canvas needle and Rust dipole share the +Z-based angle convention", () => {
+  const expected = new Map([
+    [0, { world: [0, 0, 1], screen: [0, -1] }],
+    [90, { world: [1, 0, 0], screen: [1, 0] }],
+    [-90, { world: [-1, 0, 0], screen: [-1, 0] }],
+    [180, { world: [0, 0, -1], screen: [0, 1] }],
+  ]);
+  const compass = createClientObject(8, "compass", [0, 0, 0]);
+  for (const [angle, directions] of expected) {
+    compass.angleDegrees = angle;
+    const request = buildClientRequest([compass], quietSettings, [0, 0, 0], compass.id, { fields: false }).request;
+    const [worldDirection] = request.compasses.map(({ direction }) => direction);
+    const screenDirection = compassScreenDirection(angle);
+    worldDirection.forEach((component, index) => assert.ok(Math.abs(component - directions.world[index]) < 1e-12));
+    screenDirection.forEach((component, index) => assert.ok(Math.abs(component - directions.screen[index]) < 1e-12));
+    assert.ok(Math.abs(screenDirection[0] - worldDirection[0]) < 1e-12);
+    assert.ok(Math.abs(screenDirection[1] + worldDirection[2]) < 1e-12);
+  }
+
+  const magnet = createClientObject(9, "magnet", [0, 0, 0]);
+  magnet.angleDegrees = 90;
+  const magnetRequest = buildClientRequest([magnet], quietSettings, [0, 0, 0], magnet.id, { fields: false }).request;
+  assert.ok(Math.abs(magnetRequest.barMagnets[0].axis[0] - 1) < 1e-12);
+  assert.ok(Math.abs(magnetRequest.barMagnets[0].axis[2]) < 1e-12);
+});
+
+test("force indicators remain distinct from velocity, including zero speed", () => {
+  const stationary = createClientObject(10, "negative-test", [0, 0, 0]);
+  const electricForce = { valid: true, forceN: [3, 0, 4], torqueNm: [0, 0, 0] };
+  const stillIndicators = bodyVectorIndicators(stationary, electricForce);
+  assert.equal(stillIndicators.velocity, null, "zero speed does not hide the real force direction");
+  assert.deepEqual(stillIndicators.force, [.6, -.8]);
+
+  const moving = createClientObject(11, "negative-test", [0, 0, 0]);
+  moving.velocity = [2, 0, 0];
+  const crossedForce = { valid: true, forceN: [0, 0, 5], torqueNm: [0, 0, 0] };
+  const movingIndicators = bodyVectorIndicators(moving, crossedForce);
+  assert.deepEqual(movingIndicators.velocity, [1, 0]);
+  assert.deepEqual(movingIndicators.force, [0, -1]);
+  assert.equal(movingIndicators.velocity[0] * movingIndicators.force[0]
+    + movingIndicators.velocity[1] * movingIndicators.force[1], 0,
+  "force and velocity arrows can point along different physical vectors");
+});
+
+test("magnet and compass torque indicators retain torque sign", () => {
+  for (const [index, type, sign] of [[0, "magnet", 1], [1, "compass", -1]]) {
+    const body = createClientObject(12 + index, type, [0, 0, 0]);
+    const result = { forces: [{ bodyId: body.id, position: [...body.position],
+      forceN: [0, 0, 0], torqueNm: [0, sign * 1e-8, 0], valid: true }] };
+    const total = forceOnBody(result, body.id, body.position);
+    assert.equal(bodyVectorIndicators(body, total).torque, sign);
+  }
+});
+test("locked bodies keep their physical position while the simulation advances", () => {
+  const body = createClientObject(7, "negative-test", [.3, 0, -.2]);
+  body.velocity = [.0134, 0, -.004];
+  body.locked = true;
+  objectsUnderTest = [body];
+  const engine = fakeEngine({ electricFieldVPerM: [1000, 0, 0], magneticFieldTesla: [0, 0, 0] });
+  stepClient(objectsUnderTest, quietSettings, engine, .02, .02);
+  assert.deepEqual(body.position, [.3, 0, -.2]);
+  assert.deepEqual(body.velocity, [.0134, 0, -.004]);
+  assert.equal(body.history.length, 0);
+  assert.equal(body.trail.length, 0);
+});
+
+
 test("magnetic force rotates velocity without changing its magnitude", () => {
   const body = createClientObject(5, "positive-test", [0, 0, 0]);
   body.chargeC = 1;
@@ -78,6 +147,7 @@ test("magnetic force rotates velocity without changing its magnitude", () => {
   assert.ok(Math.abs(Math.hypot(body.velocity[0], body.velocity[2]) - 3) < 1e-12);
   assert.ok(body.velocity[2] < 0);
 });
+
 
 test("Compass keeps the locked mass-1 root and drives the dynamic mass-.001 needle", () => {
   const compass = createClientObject(6, "compass", [0, 0, 0]);

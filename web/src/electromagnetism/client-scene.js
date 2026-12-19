@@ -1,4 +1,4 @@
-import { MODELS, WORLD, buildRequest, createObject } from "./scene.js";
+import { MODELS, WORLD, buildRequest, createObject, directionVector } from "./scene.js";
 
 export const CLIENT_LABELS = { ...Object.fromEntries(Object.entries(MODELS).map(([key, value]) => [key, value.label.replace("试探", "试验")])), "uniform-electric": "匀强电场", "uniform-magnetic": "匀强磁场" };
 export const DEFAULT_SETTINGS = Object.freeze({ quality: "medium", integrator: "midpoint", electricEnabled: false, electricStrength: 1000, electricAngle: 0, magneticEnabled: false, magneticStrength: 1000, magneticDirection: 1, showElectric: true, showMagnetic: true, showLines: true, showForces: true });
@@ -14,6 +14,27 @@ export const UNITY_COMPASS = Object.freeze({
   // inertia approximation; the Unity mass/drag/impulse values above remain exact.
   needleLengthM: 0.05,
 });
+
+/** Project Unity's +Z-based world direction into the canvas's x-right/y-down frame. */
+export function compassScreenDirection(angleDegrees) {
+  const [x, , z] = directionVector(angleDegrees);
+  return [x, -z];
+}
+
+/** Return normalized planar indicators, keeping velocity, force, and torque separate. */
+export function bodyVectorIndicators(object, force) {
+  const planar = (x, z) => {
+    const magnitude = Math.hypot(x, z);
+    const directionX = x / magnitude, directionY = -z / magnitude;
+    return magnitude > 0 && Number.isFinite(magnitude) ? [directionX || 0, directionY || 0] : null;
+  };
+  const torqueY = force?.valid ? force.torqueNm[1] : 0;
+  return {
+    velocity: planar(object.velocity?.[0] ?? 0, object.velocity?.[2] ?? 0),
+    force: force?.valid ? planar(force.forceN[0], force.forceN[2]) : null,
+    torque: Number.isFinite(torqueY) && torqueY !== 0 ? Math.sign(torqueY) : 0,
+  };
+}
 
 /** Unity metadata passes the raw Rigidbody mass number through a Gram field. */
 export function sourceMassDisplay(massKg) {

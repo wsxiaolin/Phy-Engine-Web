@@ -83,6 +83,12 @@ async function screenshot(page, name) {
   record("screenshot", { file: name, viewport: await page.evaluate(() => ({ width: innerWidth, height: innerHeight })) });
 }
 
+async function screenshotCanvas(page, name) {
+  const destination = path.join(artifactDirectory, name);
+  await page.locator("#field-canvas").screenshot({ path: destination, animations: "disabled" });
+  record("scene canvas screenshot", { file: name, size: await page.locator("#field-canvas").evaluate((canvas) => ({ width: canvas.width, height: canvas.height })) });
+}
+
 async function waitForCanvas(page) {
   await page.evaluate(() => document.fonts.ready);
   await page.waitForFunction(() => {
@@ -187,7 +193,29 @@ async function run() {
   await desktopPage.waitForFunction(() => document.querySelector("#laboratory").dataset.engine === "ready");
   assert.equal((await desktopPage.locator("#selected-name").textContent())?.trim(), "条形磁铁");
   assert.equal(await desktopPage.locator("#lock-button").getAttribute("aria-pressed"), "true");
+  const magnetAngle = desktopPage.locator('#property-content input[aria-label="轴角"]');
+  assert.equal(await magnetAngle.inputValue(), "180");
+  const magnetBeforeRotation = await desktopPage.locator("#field-canvas").screenshot();
+  await screenshotCanvas(desktopPage, "03a-magnet-axis-before-rotation.png");
+  await magnetAngle.fill("90");
+  await magnetAngle.press("Tab");
+  await desktopPage.waitForTimeout(400);
+  assert.equal(await magnetAngle.inputValue(), "90", "manual angle editing remains available while the magnet is locked");
+  const magnetAfterRotation = await desktopPage.locator("#field-canvas").screenshot();
+  assert.notDeepEqual(magnetAfterRotation, magnetBeforeRotation,
+    "the locked magnet and its recomputed real field lines must visibly rotate after editing the axis");
+  await writeFile(path.join(artifactDirectory, "03b-magnet-axis-after-rotation.png"), magnetAfterRotation);
+  record("edit locked magnet axis and recompute field", { degrees: 90, rustEngine: await desktopPage.locator("#laboratory").getAttribute("data-engine-version") });
   record("place locked bar magnet");
+
+  // Freeze the scene while checking a real Rust force on a zero-velocity test charge.
+  const pauseButton = desktopPage.locator("#pause-button");
+  await pauseButton.click();
+  assert.equal(await pauseButton.getAttribute("aria-pressed"), "true");
+  const forcePausedAt = Number(await desktopPage.locator("#laboratory").getAttribute("data-simulation-time"));
+  await desktopPage.waitForTimeout(300);
+  assert.equal(Number(await desktopPage.locator("#laboratory").getAttribute("data-simulation-time")), forcePausedAt,
+    "simulation must remain paused while checking the stationary force arrow");
 
   await desktopPage.locator("#add-button").click();
   await desktopPage.locator("#electrostatic-tab").click();
@@ -198,6 +226,29 @@ async function run() {
   await desktopPage.waitForFunction(() => document.querySelector("#laboratory").dataset.engine === "ready");
   assert.equal((await desktopPage.locator("#selected-name").textContent())?.trim(), "负试验电荷");
   assert.equal(await desktopPage.locator("#lock-button").getAttribute("aria-pressed"), "false");
+  await desktopPage.waitForFunction(() => document.querySelector("#laboratory").dataset.selectedBody === "negative-test", null, { timeout: 5_000 });
+  await desktopPage.locator("#menu-button").click();
+  await desktopPage.locator("#measure-button").click();
+  const forceReadout = await desktopPage.locator("#dialog-content .readout").nth(2).textContent();
+  const forceComponents = forceReadout?.match(/[-+]?\d\.\d+e[-+]?\d+/gi)?.map(Number) ?? [];
+  assert.ok(forceComponents.some((component) => component !== 0), `stationary test charge needs a non-zero Rust force sample: ${forceReadout}`);
+  assert.equal(await desktopPage.locator('#property-content input[aria-label="X 初速度"]').inputValue(), "0");
+  await desktopPage.locator('#info-dialog button[aria-label="关闭说明"]').click();
+  const stationaryForceCanvas = await desktopPage.locator("#field-canvas").screenshot();
+  await screenshotCanvas(desktopPage, "05a-stationary-charge-with-rust-force-arrow.png");
+  const showForces = desktopPage.locator("#show-forces");
+  assert.equal(await showForces.isChecked(), true);
+  await desktopPage.locator("#menu-button").click();
+  await showForces.uncheck();
+  await desktopPage.waitForTimeout(150);
+  const stationaryNoForceCanvas = await desktopPage.locator("#field-canvas").screenshot();
+  assert.notDeepEqual(stationaryNoForceCanvas, stationaryForceCanvas,
+    "the stationary zero-velocity test charge must render its real non-zero Rust force direction");
+  await writeFile(path.join(artifactDirectory, "05b-stationary-charge-with-forces-hidden.png"), stationaryNoForceCanvas);
+  await showForces.check();
+  await desktopPage.locator("#menu-button").click();
+  await desktopPage.waitForTimeout(150);
+  record("zero-velocity charge displays real Rust force independently", { engine: await desktopPage.locator("#laboratory").getAttribute("data-engine-version") });
 
   // Exercise the actual metadata editor with its source value, then give the body a real initial velocity.
   const massInput = desktopPage.locator('#property-content input[aria-label="质量"]');
@@ -212,10 +263,12 @@ async function run() {
   await velocityInput.press("Tab");
   assert.equal(await desktopPage.locator('#property-content input[aria-label="X 初速度"]').inputValue(), "0.0134");
   record("edit test-charge mass and initial velocity", { mass: massValue, vxMetersPerSecond: "0.0134" });
+  await pauseButton.click();
+  assert.equal(await pauseButton.getAttribute("aria-pressed"), "false");
+  await desktopPage.waitForFunction((previous) => Number(document.querySelector("#laboratory").dataset.simulationTime) > previous, forcePausedAt, { timeout: 5_000 });
 
   // Verify pause, resume, and the simulation-rate slider through real user events.
   await desktopPage.waitForFunction(() => Number(document.querySelector("#laboratory").dataset.simulationTime) > 0.2, null, { timeout: 10_000 });
-  const pauseButton = desktopPage.locator("#pause-button");
   await pauseButton.click();
   assert.equal(await pauseButton.getAttribute("aria-pressed"), "true");
   const pausedAt = Number(await desktopPage.locator("#laboratory").getAttribute("data-simulation-time"));
@@ -240,28 +293,46 @@ async function run() {
   await desktopPage.locator("#speed-button").click();
   record("pause, resume, and rate control", { changedRate, restoredRate: await rateSlider.inputValue() });
 
-  // Locking freezes the selected object's motion; unlocking lets it run and rebuilds its history.
+  // Reuse the pause control from the rate test and pause at a known point.
+  await pauseButton.click();
+  assert.equal(await pauseButton.getAttribute("aria-pressed"), "true");
+  const lockPauseAt = Number(await desktopPage.locator("#laboratory").getAttribute("data-simulation-time"));
+  await desktopPage.waitForTimeout(350);
+  assert.equal(Number(await desktopPage.locator("#laboratory").getAttribute("data-simulation-time")), lockPauseAt,
+    "simulation time must stay fixed while paused");
   const objectPositionBeforeLock = Number(await desktopPage.locator('#property-content input[aria-label="X 位置"]').inputValue());
   await desktopPage.locator("#lock-button").click();
   assert.equal(await desktopPage.locator("#lock-button").getAttribute("aria-pressed"), "true");
   assert.match((await desktopPage.locator("#speed-readout").textContent()) ?? "", /0/);
   const lockedPosition = Number(await desktopPage.locator('#property-content input[aria-label="X 位置"]').inputValue());
   assert.ok(Math.abs(lockedPosition - objectPositionBeforeLock) < 1e-4,
-    `locking should preserve the current numeric position (${objectPositionBeforeLock} → ${lockedPosition})`);
-  await desktopPage.waitForTimeout(250);
+    `locking should preserve the paused numeric position (${objectPositionBeforeLock} → ${lockedPosition})`);
+  await pauseButton.click();
+  assert.equal(await pauseButton.getAttribute("aria-pressed"), "false");
+  await desktopPage.waitForFunction((previous) => Number(document.querySelector("#laboratory").dataset.simulationTime) > previous + 0.2, lockPauseAt, { timeout: 5_000 });
   const stillLockedPosition = Number(await desktopPage.locator('#property-content input[aria-label="X 位置"]').inputValue());
   assert.ok(Math.abs(stillLockedPosition - lockedPosition) < 1e-4,
-    `locked object position must stay fixed (${lockedPosition} → ${stillLockedPosition})`);
+    `locked object position must stay fixed while simulation advances (${lockedPosition} → ${stillLockedPosition})`);
+  await pauseButton.click();
+  assert.equal(await pauseButton.getAttribute("aria-pressed"), "true");
+  const lockedAt = Number(await desktopPage.locator("#laboratory").getAttribute("data-simulation-time"));
+  await desktopPage.waitForTimeout(250);
+  assert.equal(Number(await desktopPage.locator("#laboratory").getAttribute("data-simulation-time")), lockedAt,
+    "pause must remain stable before changing object lock/velocity state");
+
+  // Unlock and edit the velocity while paused, then resume for real Rust-backed samples.
   await desktopPage.locator("#lock-button").click();
   assert.equal(await desktopPage.locator("#lock-button").getAttribute("aria-pressed"), "false");
   await desktopPage.locator("#property-content summary").click();
   const resumedVelocity = desktopPage.locator('#property-content input[aria-label="X 初速度"]');
   await resumedVelocity.fill("0.0134");
   await resumedVelocity.press("Tab");
-  record("lock and unlock selected test charge");
+  record("lock stability, resume, and paused velocity edit");
 
   await desktopPage.locator('#property-content [data-plot="speed"]').click();
   await desktopPage.locator("#plot-panel").waitFor({ state: "visible" });
+  await pauseButton.click();
+  assert.equal(await pauseButton.getAttribute("aria-pressed"), "false");
   await desktopPage.waitForFunction(() => Number(document.querySelector("#laboratory").dataset.simulationTime) >= 25, null, { timeout: 60_000 });
   await desktopPage.waitForFunction(() => {
     const curve = document.querySelector("#motion-plot path.curve");

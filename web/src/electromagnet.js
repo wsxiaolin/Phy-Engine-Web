@@ -2,7 +2,7 @@ import "./electromagnet.css";
 import { initElectromagnetismEngine } from "./electromagnetism/engine.js";
 import { canvasKeyAction } from "./electromagnetism/canvas-keyboard.js";
 import { MAX_MAGNETS, MAX_OBJECTS, MODELS, WORLD, clampPosition, directionVector } from "./electromagnetism/scene.js";
-import { CLIENT_LABELS, DEFAULT_SETTINGS, buildClientRequest, createClientObject, forceOnBody, kineticEnergy, sourceMassDisplay, stepClient } from "./electromagnetism/client-scene.js";
+import { CLIENT_LABELS, DEFAULT_SETTINGS, bodyVectorIndicators, buildClientRequest, compassScreenDirection, createClientObject, forceOnBody, kineticEnergy, sourceMassDisplay, stepClient } from "./electromagnetism/client-scene.js";
 
 const $ = (selector) => document.querySelector(selector);
 const canvas = $("#field-canvas");
@@ -132,8 +132,8 @@ function updateInspector() {
     const mass = sourceMassDisplay(object.massKg);
     let properties = editRow("质量", "massKg", mass.value, mass.unit, mass.min, mass.max);
     if (MODELS[object.type].kind === "charge" && !MODELS[object.type].test) properties += editRow("电荷强度", "chargeC", Number((object.chargeC * 1e6).toPrecision(8)), "µC", -1, 1);
-    if (object.type === "magnet") properties += '<p class="property-hint">滚轮按 30° 转动。磁矩固定为 1 A·m²。</p>';
-    if (object.type === "compass") properties += row("指针方向", '<span id="needle-readout"></span>');
+    if (object.type === "magnet") properties += `${editRow("轴角", "angleDegrees", object.angleDegrees, "°", -360, 360, 1)}<p class="property-hint">N 端沿角度方向；修改角度后会重新计算磁场。</p>`;
+    if (object.type === "compass") properties += editRow("指针方向", "angleDegrees", object.angleDegrees, "°", -360, 360, 1);
     html += group(MODELS[object.type].kind === "charge" ? "电荷性质" : "磁体性质", properties);
     html += `<details class="property-advanced"><summary>位置与初速度</summary><label>X / m<input data-property="x" aria-label="X 位置" type="number" step="any" value="${object.position[0].toFixed(4)}" required/></label><label>Z / m<input data-property="z" aria-label="Z 位置" type="number" step="any" value="${object.position[2].toFixed(4)}" required/></label><label>vₓ / (m/s)<input data-property="vx" aria-label="X 初速度" type="number" min="-1000" max="1000" step="any" value="${object.velocity[0]}" required/></label><label>v_z / (m/s)<input data-property="vz" aria-label="Z 初速度" type="number" min="-1000" max="1000" step="any" value="${object.velocity[2]}" required/></label></details>`;
     $("#property-content").dataset.massMultiplier = String(mass.multiplier);
@@ -151,6 +151,10 @@ function updateMeasurements() {
   if ($("#speed-readout")) $("#speed-readout").innerHTML = display(speedFormat(object.locked ? 0 : Math.hypot(...object.velocity)));
   if ($("#energy-readout")) $("#energy-readout").innerHTML = display(energyFormat(object.locked ? 0 : kineticEnergy(object)));
   if ($("#needle-readout")) $("#needle-readout").textContent = `${((object.angleDegrees % 360 + 360) % 360).toFixed(1)}°`;
+  for (const [axis, property] of [[0, "x"], [2, "z"]]) {
+    const input = $(`#property-content input[data-property="${property}"]`);
+    if (input && document.activeElement !== input) input.value = object.position[axis].toFixed(4);
+  }
 }
 function updateLock() {
   const object = selected();
@@ -203,6 +207,29 @@ function drawLines() {
     }
   }
 }
+function drawDirectionalIndicator(x, y, direction, color, label, offset = 0) {
+  if (!direction) return;
+  const [dx, dy] = direction;
+  const ox = -dy * offset * uiScale, oy = dx * offset * uiScale;
+  const sx = x + ox - dx * 20 * uiScale, sy = y + oy - dy * 20 * uiScale;
+  const ex = x + ox + dx * 74 * uiScale, ey = y + oy + dy * 74 * uiScale;
+  ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 3 * uiScale;
+  ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, ey); ctx.stroke();
+  arrowAt(ex, ey, dx, dy, color, 11 * uiScale);
+  ctx.font = `600 ${16 * uiScale}px Arial`; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+  ctx.fillText(label, ex + 7 * uiScale, ey);
+}
+function drawTorqueIndicator(x, y, direction) {
+  if (!direction) return;
+  const radius = 52 * uiScale, start = -Math.PI / 2, sweep = direction * Math.PI * 1.45;
+  const end = start + sweep, ex = x + Math.cos(end) * radius, ey = y + Math.sin(end) * radius;
+  ctx.strokeStyle = "#65f0e5"; ctx.fillStyle = "#65f0e5"; ctx.lineWidth = 3 * uiScale;
+  ctx.beginPath(); ctx.arc(x, y, radius, start, end, sweep < 0); ctx.stroke();
+  const tangent = [-Math.sin(end) * direction, Math.cos(end) * direction];
+  arrowAt(ex, ey, tangent[0], tangent[1], "#65f0e5", 10 * uiScale);
+  ctx.font = `600 ${16 * uiScale}px Arial`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText("τ", x + Math.cos(start) * (radius + 10 * uiScale), y + Math.sin(start) * (radius + 10 * uiScale));
+}
 function drawBody(object) {
   const [x, y] = point(object.position);
   const model = MODELS[object.type];
@@ -228,14 +255,20 @@ function drawBody(object) {
     for (const [pole, label] of [[-1, "S"], [1, "N"]]) { const [px, py] = point([object.position[0] + direction[0] * object.lengthM * .42 * pole, 0, object.position[2] + direction[2] * object.lengthM * .42 * pole]); ctx.fillText(label, px, py); }
   } else {
     ctx.save(); ctx.translate(x, y); ctx.fillStyle = "#f4f0e7"; ctx.strokeStyle = "#b4a6a6"; ctx.lineWidth = 4 * uiScale; ctx.beginPath(); ctx.arc(0, 0, 36 * uiScale, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    ctx.rotate(-object.angleDegrees * Math.PI / 180); ctx.fillStyle = "#d4383c"; ctx.beginPath(); ctx.moveTo(0, -30 * uiScale); ctx.lineTo(-7 * uiScale, 0); ctx.lineTo(7 * uiScale, 0); ctx.closePath(); ctx.fill(); ctx.fillStyle = "#428fc7"; ctx.beginPath(); ctx.moveTo(0, 30 * uiScale); ctx.lineTo(-7 * uiScale, 0); ctx.lineTo(7 * uiScale, 0); ctx.closePath(); ctx.fill(); ctx.restore();
+    const [dx, dy] = compassScreenDirection(object.angleDegrees);
+    const drawNeedleHalf = (sign, color) => {
+      const tipX = dx * sign * 30 * uiScale, tipY = dy * sign * 30 * uiScale;
+      const sideX = -dy * 7 * uiScale, sideY = dx * 7 * uiScale;
+      ctx.fillStyle = color; ctx.beginPath(); ctx.moveTo(tipX, tipY); ctx.lineTo(sideX, sideY); ctx.lineTo(-sideX, -sideY); ctx.closePath(); ctx.fill();
+    };
+    drawNeedleHalf(1, "#d4383c"); drawNeedleHalf(-1, "#428fc7"); ctx.restore();
   }
-  if (settings.showForces && object.id === state.selectedId && !object.locked) {
-    const speed = Math.hypot(object.velocity[0], object.velocity[2]);
-    if (speed > 0) {
-      const dx = object.velocity[0] / speed, dy = -object.velocity[2] / speed;
-      ctx.strokeStyle = "#8e6add"; ctx.lineWidth = 3 * uiScale; ctx.beginPath(); ctx.moveTo(x - dx * 90 * uiScale, y - dy * 90 * uiScale); ctx.lineTo(x + dx * 32 * uiScale, y + dy * 32 * uiScale); ctx.stroke(); arrowAt(x + dx * 39 * uiScale, y + dy * 39 * uiScale, dx, dy, "#e82f19", 21 * uiScale);
-    }
+  if (settings.showForces && object.id === state.selectedId) {
+    const force = forceOnBody(lastResult, object.id, object.position);
+    const indicators = bodyVectorIndicators(object, force);
+    if (!object.locked) drawDirectionalIndicator(x, y, indicators.velocity, "#9a7ce8", "v", -10);
+    drawDirectionalIndicator(x, y, indicators.force, "#ffd166", "F", 10);
+    if (object.type === "magnet" || object.type === "compass") drawTorqueIndicator(x, y, indicators.torque);
   }
 }
 function render() {
@@ -370,7 +403,7 @@ $("#plot-edit").addEventListener("click", () => { dialog("编辑图表", '<label
 $("#plot-kind").addEventListener("click", () => $("#plot-edit").click());
 $("#plot-series").addEventListener("click", () => { if (state.plotBodyId) selectObject(state.plotBodyId); });
 $("#ar-button").addEventListener("click", () => dialog("增强现实", "<p>此浏览器页面尚未接入 Unity 的原生 AR 功能。当前实验使用二维 XZ 平面，屏幕右方为 +X，上方为 +Z。AR 按钮仅显示这项能力说明。</p>"));
-$("#about-button").addEventListener("click", () => dialog("电磁实验说明", '<p>电荷场、磁场、洛伦兹力、磁体力和力矩、场线积分均来自独立 Rust WASM 引擎。浏览器以 0.02 秒步长推进平面运动，保留磁场作用时的速度模长。速度、动能和图表来自真实对象状态。</p><p>场线使用 Unity 源码中的淡黄与青色。底图、球体纹理和图标是新绘制的 SVG/CSS。Unity 仓库尚未给出项目美术再分发许可，因此没有复制其纹理、模型或预制体。星云细节与 Unity 原版仍有差别。</p><p>当前没有 Unity 的碰撞/接触、原生 AR、三维刚体或实验保存兼容。质量字段保留 Unity 原始 Rigidbody 数值和 Gram 标签；试验电荷预制体的 5e-6 kg 在界面中显示为 5 µg，求解器仍使用 5e-6 kg。场线疏密与箭头长度是示意，不表示精确通量或绝对比例。</p><p>键盘：Tab 选择工具，更多菜单可聚焦画布。Enter/空格放置，方向键移动元件，Shift + 方向键移动取样点，Delete 删除，Escape 取消。</p>'));
+$("#about-button").addEventListener("click", () => dialog("电磁实验说明", '<p>电荷场、磁场、洛伦兹力、磁体力和力矩、场线积分均来自独立 Rust WASM 引擎。浏览器以 0.02 秒步长推进平面运动，保留磁场作用时的速度模长。速度、动能和图表来自真实对象状态。</p><p>场线使用 Unity 源码中的淡黄与青色。底图、球体纹理和图标是新绘制的 SVG/CSS。Unity 仓库尚未给出项目美术再分发许可，因此没有复制其纹理、模型或预制体。星云细节与 Unity 原版仍有差别。</p><p>当前没有 Unity 的碰撞/接触、原生 AR、三维刚体或实验保存兼容。质量字段保留 Unity 原始 Rigidbody 数值和 Gram 标签；试验电荷预制体的 5e-6 kg 在界面中显示为 5 µg，求解器仍使用 5e-6 kg。速度与受力箭头只表示 XZ 平面方向，长度已归一化，不代表大小；数值读数仍使用 SI 单位。场线疏密仅作示意，不表示精确通量。</p><p>键盘：Tab 选择工具，更多菜单可聚焦画布。Enter/空格放置，方向键移动元件，Shift + 方向键移动取样点，Delete 删除，Escape 取消。</p>'));
 $("#focus-canvas").addEventListener("click", () => { closeMenus(); state.showProbe = true; canvas.focus(); say("画布已聚焦。Enter / 空格放置，方向键移动元件，Shift + 方向键移动取样点。"); });
 $("#measure-button").addEventListener("click", () => {
   try { solveFields(); } catch (error) { say(error.message, true); return; }
