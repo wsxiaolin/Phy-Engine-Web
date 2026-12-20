@@ -30,7 +30,7 @@ function httpStatus(error, message) {
   const direct = typeof rawStatus === "number" || (typeof rawStatus === "string" && /^\d{3}$/.test(rawStatus))
     ? Number(rawStatus) : NaN;
   if (Number.isInteger(direct) && direct >= 100 && direct <= 599) return direct;
-  const match = String(message || '').match(/\bHTTP(?:\/\d(?:\.\d)?)?(?:\s+status)?\s+([45]\d{2})\b/i);
+  const match = String(message || '').match(/\bHTTP(?:\/\d(?:\.\d)?)?(?:\s+status)?(?:\s+code)?\s+([45]\d{2})\b/i);
   return match ? Number(match[1]) : undefined;
 }
 

@@ -210,6 +210,21 @@ test('a resource from an older startup generation cannot update the current gene
   assert.equal(state.responses[0].generation, oldGeneration + 1);
 });
 
+test('resource stages are allowlisted and never update startup progress', () => {
+  const state = harness({});
+  state.context.beginPortalStartup();
+  state.context.notifyPortalProgress('scene', 'loading');
+  state.responses.length = 0;
+  assert.equal(state.context.notifyPortalResourceProgress('scene', 'failed', undefined), null);
+  const event = state.context.notifyPortalResourceProgress('component', 'ready');
+  assert.equal(event.scope, 'resource');
+  assert.equal(event.stage, 'component');
+  assert.equal(state.context.getPortalProgress().stage, 'scene');
+  assert.equal(state.context.getPortalProgress().state, 'loading');
+  assert.equal(state.responses.length, 1);
+  assert.equal(state.responses[0].scope, 'resource');
+});
+
 test('startup progress is replayed after a late portal init with safe failure details', () => {
   const state = harness({ engine: { destroy() {} } });
   state.context.beginPortalStartup();
@@ -274,6 +289,7 @@ test('progress failure payloads use only allowlisted stages and error categories
     [new Error('WebAssembly.compile(): invalid magic word'), 'runtime', undefined],
     [new Error('HTTP 404 at https://host.example/private?token=secret'), 'http', 404],
     [new Error('HTTP/1.1 502 Bad Gateway'), 'http', 502],
+    [new Error('HTTP status code 503 for the room download'), 'http', 503],
     [new Error('Unexpected token at position 401'), 'parse', undefined],
     [new Error('Failed to load https://host.example/release/500/?token=404'), 'network', undefined],
     [new Error('opaque internal details with secret'), 'unknown', undefined],
