@@ -1,14 +1,15 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { byId, pinsOf } from "./catalog.js";
-import { notifyPortalProgress } from "./embed-bridge.js";
+import { getPortalStartupGeneration, notifyPortalResourceProgress } from "./embed-bridge.js";
 
 const loader = new GLTFLoader();
 const templateCache = new Map();
 
 async function template(modelId) {
   if (templateCache.has(modelId)) return templateCache.get(modelId);
-  notifyPortalProgress("component", "loading");
+  const generation = getPortalStartupGeneration();
+  notifyPortalResourceProgress("component", "loading", undefined, generation);
   try {
     const entry = byId(modelId);
     if (!entry) throw new Error("unknown model: " + modelId);
@@ -22,10 +23,10 @@ async function template(modelId) {
       }
     });
     templateCache.set(modelId, src);
-    notifyPortalProgress("component", "ready");
+    notifyPortalResourceProgress("component", "ready", undefined, generation);
     return src;
   } catch (error) {
-    notifyPortalProgress("component", "failed", error);
+    notifyPortalResourceProgress("component", "failed", error, generation);
     throw error;
   }
 }

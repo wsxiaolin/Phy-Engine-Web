@@ -141,9 +141,10 @@ export class App {
     await initEngine();
     this.firstFrameMs = performance.now() - t0;
     this.ui.setPerf(`首屏 ${this.firstFrameMs.toFixed(0)} ms`);
+    // Mark the first-frame phase before the synchronous render; a render failure belongs here.
+    notifyPortalProgress("editor-ready", "loading");
     this.loop();
     // 等首帧真正渲染出画面后再收起加载占位，杜绝“空加载”。
-    notifyPortalProgress("editor-ready", "loading");
     requestAnimationFrame(() =>
       requestAnimationFrame(async () => {
         try {
@@ -2336,7 +2337,6 @@ export class App {
     this._clockWindowMs = 0;
     this._clockWindowSteps = 0;
     const render = () => {
-      requestAnimationFrame(render);
       const now = performance.now();
       const dt = Math.min(0.1, (now - this._lastT) / 1000);
       this._lastT = now;
@@ -2365,6 +2365,7 @@ export class App {
         this.frames = 0;
         this.fpsStart = now;
       }
+      requestAnimationFrame(render);
     };
     render();
   }

@@ -2,11 +2,12 @@ import "./styles.css";
 import { App } from "./app.js";
 import { loadCatalog } from "./catalog.js";
 import { setLoading, hideLoading, showLoadingError } from "./loading.js";
-import { connectPortal, getPortalProgress, isPortalEmbedded, notifyPortal, notifyPortalError, notifyPortalProgress } from "./embed-bridge.js";
+import { beginPortalStartup, connectPortal, getPortalProgress, isPortalEmbedded, notifyPortal, notifyPortalError, notifyPortalProgress } from "./embed-bridge.js";
 
 window.__plwebEmbedded = isPortalEmbedded();
 
 async function boot() {
+  beginPortalStartup();
   const canvas = document.getElementById("viewport");
   setLoading(8, "正在读取元件目录…");
   notifyPortalProgress("catalog", "loading");

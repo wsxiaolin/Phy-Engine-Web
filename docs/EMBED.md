@@ -65,9 +65,9 @@ Load and snapshot operations are serialized. A snapshot sent after a load waits 
 | Type | Payload | Meaning |
 |---|---|---|
 | `editor:ready` | none | The scene and engine initialized. |
-| `editor:error` | `stage`, `error`, `revision` | A startup stage failed. |
+| `editor:error` | `scope`, `generation`, `stage`, `error`, `diagnostic`, `revision` | A startup stage failed; `error` remains a safe string. |
 | `editor:changed` | none | The experiment changed and the host may request a snapshot. |
-| `editor:progress` | `stage`, `state`, `revision`, optional `error` | Structured startup/resource status. It is emitted during bootstrap and replayed when the host sends `portal:init`. |
+| `editor:progress` | `scope`, `generation`, `stage`, `state`, `revision`, optional `error` | Independent startup and resource status, replayed on `portal:init`. |
 | `editor:back` | none | The user selected the editor's back action. |
 | `editor:response` | `id`, `result` or `error` | Response to `editor:load` or `editor:snapshot`. |
 | `api:request` | `id`, `path`, `body` | The embedded editor asks the host to proxy a community API request. |
@@ -84,7 +84,9 @@ type EditorProgressError = {
   status?: number
 }
 type EditorError = {
-  stage: EditorProgressStage
+  scope: 'startup'
+  generation: number
+  stage: Exclude<EditorProgressStage, 'component'>
   error: string
   diagnostic: EditorProgressError
   revision: number
@@ -93,6 +95,8 @@ type EditorError = {
 type EditorProgress = {
   channel: 'plweb2:phy-engine-web:v1'
   type: 'editor:progress'
+  scope: 'startup' | 'resource'
+  generation: number
   stage: EditorProgressStage
   state: EditorProgressState
   revision: number
@@ -101,7 +105,13 @@ type EditorProgress = {
 }
 ```
 
-Failed startup stages also send `editor:error` with `{ stage, error, diagnostic, revision }` for hosts that already consume the initialization failure signal. Its `error` remains a safe string for existing consumers that pass it to `Error`; `diagnostic` carries the restricted category and optional HTTP status. A late `portal:init` replays the current `editor:progress`; failed states also replay `editor:error`, and a ready `editor-ready` state replays `editor:ready`. Neither event includes the original exception, URL, query string, save document, or credentials. `component` failures use `editor:progress` so a later model asset failure does not masquerade as a new editor bootstrap failure.
+Startup and resource progress are stored independently. `scope: 'startup'` accepts every stage except `component`; `scope: 'resource'` accepts only `component`. Beginning a startup increments `generation` and clears the previous resource state. `revision` increases across newly emitted progress events; replay preserves the original revision. Hosts must compare revisions within each scope and generation, because replay includes independently cached startup and resource events. Progress never extends the existing startup timeout.
+
+A failed startup remains failed until a new generation begins. Final `editor-ready/ready` is also terminal. Intermediate stage readiness (for example `wasm/ready`) does not mean the editor is usable. Component loading or failure cannot overwrite startup state, and a component completion from an older generation is ignored. The first frame enters `editor-ready/loading` before rendering; a synchronous render failure is reported in that stage instead of as a WASM failure.
+
+Failed startup stages also send `editor:error` with `{ scope: 'startup', generation, stage, error, diagnostic, revision }`. `error` stays a safe string for existing hosts using `new Error(message.error)`; `diagnostic` contains only the category and optional HTTP status. A late `portal:init`, including one before the app connects, replays the startup progress and latest resource progress. Only a failed **startup** replays `editor:error`; only final startup readiness replays `editor:ready`. A nonfatal component failure never becomes an initialization failure on replay.
+
+New progress and startup-error payloads contain no original exception, URL, query string, save document, or credentials. HTTP status is derived only from a structured status field or explicit HTTP status wording, not arbitrary three-digit numbers. Existing `editor:response` request errors retain their prior string format; the new sanitization guarantee does not change that older protocol. Catalog JSON parse failures may lack an HTTP status, and static module fetches that fail before this bridge executes cannot emit progress. A host must retain its legacy startup-timeout fallback for those failures.
 
 Example response to `api:request`:
 
