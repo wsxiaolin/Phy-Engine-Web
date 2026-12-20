@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { notifyPortalProgress } from "./embed-bridge.js";
 
 export const TABLE_Y = 0.78; // room.glb table top height (metres, Y-up)
 export const TABLE_BOUNDS = { x: 0.78, z: 0.72 }; // half extents of usable table area
@@ -100,6 +101,7 @@ function makeSkyTexture(renderer) {
 
 
 export async function loadRoom(roomGroup) {
+  notifyPortalProgress("scene", "loading");
   const loader = new GLTFLoader();
   const gltf = await loader.loadAsync(`${import.meta.env.BASE_URL}assets/room.glb`);
   const root = gltf.scene;
@@ -168,6 +170,7 @@ export async function loadRoom(roomGroup) {
   });
   roomGroup.add(root);
   addOutdoorBackdrop(roomGroup);
+  notifyPortalProgress("scene", "ready");
   return root;
 }
 
