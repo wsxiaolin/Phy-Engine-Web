@@ -50,8 +50,23 @@ test('startup progress is replayed after a late portal init with safe failure de
   assert.equal(state.responses[0].error.status, 503);
   assert.equal(state.responses[0].error.message, undefined);
   assert.equal(state.responses[1].type, 'editor:error');
-  assert.equal(state.responses[1].error.category, 'http');
-  assert.equal(state.responses[1].error.status, 503);
+  assert.equal(typeof state.responses[1].error, 'string');
+  assert.equal(state.responses[1].error, 'Editor startup failed (HTTP 503).');
+  assert.equal(new Error(state.responses[1].error).message, 'Editor startup failed (HTTP 503).');
+  assert.equal(state.responses[1].diagnostic.category, 'http');
+  assert.equal(state.responses[1].diagnostic.status, 503);
+  assert.equal(JSON.stringify(state.responses).includes('secret'), false);
+
+  state.responses.length = 0;
+  state.send({ type: 'portal:init' });
+  assert.equal(state.responses[0].type, 'editor:progress');
+  assert.equal(state.responses[0].replay, true);
+  assert.equal(state.responses[0].stage, 'wasm');
+  assert.equal(state.responses[1].type, 'editor:error');
+  assert.equal(typeof state.responses[1].error, 'string');
+  assert.equal(state.responses[1].diagnostic.category, 'http');
+  assert.equal(state.responses[1].revision, state.responses[0].revision);
+  assert.equal(state.responses[1].replay, true);
   assert.equal(JSON.stringify(state.responses).includes('secret'), false);
 
   state.responses.length = 0;
@@ -84,6 +99,9 @@ test('progress failure payloads use only allowlisted stages and error categories
     assert.equal(state.responses[0].state, 'failed');
     assert.equal(state.responses[0].error.category, category);
     assert.equal(state.responses[0].error.status, status);
+    assert.equal(typeof state.responses[1].error, 'string');
+    assert.equal(state.responses[1].diagnostic.category, category);
+    assert.equal(state.responses[1].diagnostic.status, status);
     assert.equal(JSON.stringify(state.responses).includes('secret'), false);
     assert.equal(JSON.stringify(state.responses).includes('https://'), false);
   }

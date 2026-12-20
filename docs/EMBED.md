@@ -83,6 +83,13 @@ type EditorProgressError = {
   category: 'network' | 'http' | 'mime' | 'parse' | 'runtime' | 'unknown'
   status?: number
 }
+type EditorError = {
+  stage: EditorProgressStage
+  error: string
+  diagnostic: EditorProgressError
+  revision: number
+  replay?: boolean
+}
 type EditorProgress = {
   channel: 'plweb2:phy-engine-web:v1'
   type: 'editor:progress'
@@ -94,7 +101,7 @@ type EditorProgress = {
 }
 ```
 
-Failed startup stages also send `editor:error` with `{ stage, error, revision }` for hosts that already consume the initialization failure signal. A late `portal:init` replays the current `editor:progress`; failed states also replay `editor:error`, and a ready `editor-ready` state replays `editor:ready`. Error payloads contain only the restricted category and an HTTP status when one is available. They never contain the original exception, URL, query string, save document, or credentials. `component` failures use `editor:progress` so a later model asset failure does not masquerade as a new editor bootstrap failure.
+Failed startup stages also send `editor:error` with `{ stage, error, diagnostic, revision }` for hosts that already consume the initialization failure signal. Its `error` remains a safe string for existing consumers that pass it to `Error`; `diagnostic` carries the restricted category and optional HTTP status. A late `portal:init` replays the current `editor:progress`; failed states also replay `editor:error`, and a ready `editor-ready` state replays `editor:ready`. Neither event includes the original exception, URL, query string, save document, or credentials. `component` failures use `editor:progress` so a later model asset failure does not masquerade as a new editor bootstrap failure.
 
 Example response to `api:request`:
 

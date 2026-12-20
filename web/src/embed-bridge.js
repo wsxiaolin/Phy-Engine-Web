@@ -61,7 +61,15 @@ export function notifyPortalProgress(stage, state, error) {
 
 export function notifyPortalError(stage, error) {
   const event = notifyPortalProgress(stage, "failed", error);
-  post("editor:error", { stage: event.stage, error: event.error, revision: event.revision });
+  const errorMessage = event.error.status === undefined
+    ? `Editor startup failed (${event.error.category}).`
+    : `Editor startup failed (HTTP ${event.error.status}).`;
+  post("editor:error", {
+    stage: event.stage,
+    error: errorMessage,
+    diagnostic: event.error,
+    revision: event.revision,
+  });
   return event;
 }
 
@@ -76,7 +84,8 @@ function replayPortalState() {
   if (lastProgress.state === "failed") {
     post("editor:error", {
       stage: lastProgress.stage,
-      error: lastProgress.error,
+      error: `Editor startup failed (${lastProgress.error.category}${lastProgress.error.status === undefined ? "" : ` HTTP ${lastProgress.error.status}`}).`,
+      diagnostic: lastProgress.error,
       revision: lastProgress.revision,
       replay: true,
     });
