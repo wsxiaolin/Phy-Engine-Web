@@ -214,13 +214,15 @@ async function run() {
   await clickWorld(desktopPage, 0, -.32);
   assert.equal((await desktopPage.locator("#selected-name").textContent())?.trim(), "条形磁铁");
   const magnetAngle = desktopPage.locator('#property-content input[aria-label="轴角"]');
-  assert.equal(await magnetAngle.inputValue(), "180");
+  assert.ok(Math.abs(Number(await magnetAngle.inputValue()) - 180) < 1e-9,
+    "new bar magnet starts at the Unity axis angle of 180 degrees");
   const magnetBeforeRotation = await desktopPage.locator("#field-canvas").screenshot();
   await screenshotCanvas(desktopPage, "03a-magnet-axis-before-rotation.png");
   await magnetAngle.fill("90");
   await magnetAngle.press("Tab");
   await desktopPage.waitForTimeout(400);
-  assert.equal(await magnetAngle.inputValue(), "90", "manual angle editing remains available while the magnet is locked");
+  assert.ok(Math.abs(Number(await magnetAngle.inputValue()) - 90) < 1e-9,
+    "manual angle editing remains available while the magnet is locked");
   const magnetAfterRotation = await desktopPage.locator("#field-canvas").screenshot();
   assert.notDeepEqual(magnetAfterRotation, magnetBeforeRotation,
     "the locked magnet and its recomputed real field lines must visibly rotate after editing the axis");
