@@ -6,7 +6,7 @@ import { UI, formatDisplayByte } from "./ui.js";
 import { Experiment, defaultProps } from "./state.js";
 import { initEngine, Engine } from "./engine.js";
 import { byId, isSupported, pinsOf, WIRE_COLORS } from "./catalog.js";
-import { METER_MODELS, MULTIMETER_MODES, expandMeters, meterStatistics, multimeterDisplay, pinWiredOf, pointerAngle } from "./meters.js";
+import { METER_MODELS, MULTIMETER_MODES, expandMeters, meterStatistics, pinWiredOf, pointerAngle } from "./meters.js";
 import { setLoading } from "./loading.js";
 import { saveAutosave, loadAutosave, saveWork, listWorks, deleteWork } from "./storage.js";
 import { queryExperiments, getExperiment, toLocalDoc } from "./community.js";
@@ -264,7 +264,10 @@ export class App {
     ioMenu?.querySelectorAll("button").forEach((b) => {
       b.onclick = () => {
         ioMenu.classList.add("hidden");
-        if (b.dataset.act === "export") this.save();
+        if (b.dataset.act === "export") {
+          if (isPortalEmbedded()) notifyPortal("editor:export");
+          else this.save();
+        }
         else if (b.dataset.act === "import") file.click();
       };
     });
@@ -778,6 +781,11 @@ export class App {
         }
       }
       return true;
+    }
+
+    if (this.rails.wireDeleteSelection) {
+      this.cancelWire();
+      return false;
     }
 
     // 导线点选（Unity: 点导线选中，Delete 删除；触屏无 Delete → 选中后出属性卡删除钮）
@@ -1303,6 +1311,7 @@ export class App {
     this._fitSelectBox(g);
     this._selectBox.visible = true;
     this.showComponentSummary(el);
+    this.showInspector(el);
   }
 
   // ---- wire selection (Unity: 点导线选中，Delete 删除) --------------------
@@ -1336,6 +1345,7 @@ export class App {
 
   // Refresh whichever component view is currently open after its state changes.
   refreshInteractionView(el, action) {
+    if (this.rails.selection !== el.id) return;
     if (this.ui.isSummaryOpen(el.id)) {
       // Keep the captured hold button mounted until pointerup/keyup releases it.
       if (isMomentary(el.modelId) && action === "press") return;
@@ -1372,29 +1382,11 @@ export class App {
 
   showComponentSummary(el) {
     const group = this.elementObjects.get(el.id);
-    const point = group.getWorldPosition(new THREE.Vector3()).project(this.world.camera);
-    const box = this.canvas.getBoundingClientRect();
-    const x = box.left + (point.x + 1) * box.width / 2;
-    const y = box.top + (1 - point.y) * box.height / 2;
-    this.ui.showComponentSummary(el, x, y);
-    const locked = !!el.locked;
-    const lock = document.createElement("button");
-    lock.type = "button";
-    lock.className = `summary-lock${locked ? " is-locked" : ""}`;
-    lock.title = locked ? "解锁位置" : "固定位置";
-    lock.setAttribute("aria-label", lock.title);
-    lock.innerHTML = locked
-      ? `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M8 10V7a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="15" r="1.4" fill="currentColor"/></svg>`
-      : `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M8 10V7a4 4 0 0 1 7.3-2.3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="15" r="1.4" fill="currentColor"/></svg>`;
-    lock.addEventListener("click", (event) => {
-      event.stopPropagation();
-      el.locked = !el.locked;
-      this.showComponentSummary(el);
-      this.ui.toast(el.locked ? "元件位置已固定" : "元件位置已解锁");
-      this.autosave();
-    });
-    this.ui.componentSummary.appendChild(lock);
+    if (!group) return;
+    this.ui.showComponentSummary(el, () => this.deleteElement(el.id));
+    if (this.ui.inspector && !this.ui.inspector.classList.contains("hidden")) this.ui.componentSummary.classList.add("hidden");
 
+    // 即时操作与右侧摘要的删除、详细入口分开。
     const actions = this.ui.componentActions;
     actions.innerHTML = "";
     const action = (label, icon, run, className = "") => {
@@ -1408,8 +1400,25 @@ export class App {
       actions.appendChild(button);
       return button;
     };
+    const locked = !!el.locked;
+    const lockIcon = locked
+      ? `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="16" r="1.2" fill="currentColor"/></svg>`
+      : `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 11V8a4 4 0 0 1 7-2.2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="16" r="1.2" fill="currentColor"/></svg>`;
+    action(locked ? "解锁位置" : "固定位置", lockIcon, () => {
+      el.locked = !el.locked;
+      this.showComponentSummary(el);
+      this.ui.toast(el.locked ? "元件位置已固定" : "元件位置已解锁");
+      this.autosave();
+    });
+    action("翻转方向", `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V5h9v14ZM12 5v14h9V5Z" fill="currentColor" fill-rule="evenodd"/></svg>`, () => this.rotateBy(el.id, Math.PI));
+    const interactionIcon = (kind) => {
+      if (kind === "toggle") return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19h18M6 19a1.7 1.7 0 1 0 0-3.4A1.7 1.7 0 0 0 6 19Zm4-4 10-6M16.5 19a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+      if (kind === "hold") return `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/></svg>`;
+      if (kind === "left") return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 12H6m0 0 5-5m-5 5 5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+      return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12m0 0-5-5m5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    };
     for (const operation of interactionActions(el)) {
-      const button = action(operation.label, operation.action === "left" ? "左" : operation.action === "right" ? "右" : operation.action === "hold" ? "按住" : "切换", () => {
+      const button = action(operation.label, interactionIcon(operation.action), () => {
         if (operation.action !== "hold") this.toggleInteractive(el.id, operation.action);
       }, "component-action-interact");
       button.dataset.interaction = operation.action;
@@ -1417,25 +1426,41 @@ export class App {
       button.disabled = locked;
       if (operation.action === "hold") this.bindMomentaryButton(button, el.id);
     }
-    action("删除元件", `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 3v7m4-7v7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`, () => this.deleteElement(el.id), "component-action-delete");
-    action("展开详细菜单", `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M5 12h14M5 19h8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="m16 16 3 3-3 3" transform="translate(0 -1)" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`, () => this.openComponentDetails(el.id), "component-action-details");
+    // 保留 0082e94 的电源/电表快捷操作，让旧版操作条的功能不随 UI 回归丢失。
+    if (el.modelId === "Battery Source") {
+      const ideal = Number(el.properties["内阻"] || 0) === 0;
+      action(ideal ? "切换非理想电源" : "切换理想电源", `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16v12H4zM8 8V5h8v3M12 12v4m-2-2h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>`, () => {
+        el.properties["内阻"] = ideal ? 0.5 : 0;
+        this.scheduleSimulate();
+        this.showComponentSummary(el);
+      });
+    } else if (["Simple Ammeter", "Simple Voltmeter"].includes(el.modelId)) {
+      const ideal = Number(el.properties["理想模式"]) === 1;
+      action(ideal ? "切换非理想电表" : "切换理想电表", `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3zM6 15a6 6 0 0 1 12 0M12 15l3-5" fill="none" stroke="currentColor" stroke-width="2"/></svg>`, () => {
+        el.properties["理想模式"] = ideal ? 0 : 1;
+        this.scheduleSimulate();
+        this.showComponentSummary(el);
+      });
+    }
+    // 删除和详细入口保留在右侧属性目录的头部/底部；底部操作条只放
+    // Unity 原有的锁定、旋转和开关类即时操作。
     actions.classList.remove("hidden");
     this.updateComponentOverlays();
   }
 
   updateComponentOverlays() {
     const id = this.rails.selection;
-    if (!id || this.ui.componentSummary.classList.contains("hidden")) return;
+    if (!id || this.ui.componentActions.classList.contains("hidden")) return;
     const group = this.elementObjects.get(id);
     if (!group) return;
     const projected = group.getWorldPosition(new THREE.Vector3()).project(this.world.camera);
     const rect = this.canvas.getBoundingClientRect();
     const x = rect.left + (projected.x + 1) * rect.width / 2;
     const y = rect.top + (1 - projected.y) * rect.height / 2;
-    this.ui.positionComponentSummary(x, y);
-    const actionWidth = this.ui.componentActions.offsetWidth || 112;
-    this.ui.componentActions.style.left = `${Math.max(8, Math.min(x + 14, innerWidth - actionWidth - 8))}px`;
-    this.ui.componentActions.style.top = `${Math.max(8, Math.min(y - 56, innerHeight - 56))}px`;
+    const actionWidth = this.ui.componentActions.offsetWidth || 240;
+    // 操作条跟随元件落在元件下方，保持旧版 Unity 的棕色横条位置。
+    this.ui.componentActions.style.left = `${Math.max(8, Math.min(x - actionWidth / 2, innerWidth - actionWidth - 8))}px`;
+    this.ui.componentActions.style.top = `${Math.max(8, Math.min(y + 50, innerHeight - 66))}px`;
   }
 
   openComponentDetails(id) {
@@ -1450,7 +1475,6 @@ export class App {
     const rows = [];
     document.getElementById("more-menu").classList.add("hidden");
     this.ui.componentSummary.classList.add("hidden");
-    this.ui.componentActions.classList.add("hidden");
     document.getElementById("speed-bar").classList.add("hidden");
     if (this.ui.chart.element?.id !== el.id) this.ui.chart.close();
     const supported = isSupported(el.modelId);
@@ -1482,47 +1506,14 @@ export class App {
     // 电学性质：可点击编辑的参数（点击弹出数值选择对话框，对照客户端）
     const propRows = [];
     for (const [k, v] of Object.entries(el.properties)) {
-      if (k === "开关" && interactionActions(el).some((operation) => operation.action === "toggle")) {
-        propRows.push({ type: "select", label: el.modelId === "Logic Input" ? "输入电平" : "开关", value: switchState(el),
-          options: el.modelId === "Logic Input" ? [[0, "低电平"], [1, "高电平"]] : [[0, "断开"], [1, "闭合"]], disabled: !!el.locked,
-          onChange: (value) => {
-            if (el.locked) return;
-            el.properties[k] = Number(value);
-            this.syncPole(el);
-            this.syncLED(el);
-            this.scheduleSimulate();
-          } });
-        continue;
-      }
-      if (isMomentary(el.modelId) && k === "开关") {
-        propRows.push({ type: "stat", label: "开关", value: switchState(el) });
+      // 开关、逻辑输入和按钮的即时操作统一在元件下方操作条中呈现；
+      // 详情页不再重复放一套容易误触的开关控件。
+      if (k === "开关" && interactionActions(el).length) {
+        propRows.push({ type: "stat", label: "当前状态", value: isDoubleThrow(el.modelId) ? String(switchState(el)) : switchState(el) ? "闭合" : "断开" });
         continue;
       }
       if (isMomentary(el.modelId) && k === "默认开关") {
-        propRows.push({ type: "select", label: "默认开关", value: v, options: [[0, "断开"], [1, "闭合"]], disabled: !!el.locked,
-          onChange: (value) => {
-            if (el.locked) return;
-            el.properties[k] = Number(value);
-            el.properties["开关"] = Number(value);
-            this.syncPole(el);
-            this.scheduleSimulate();
-          } });
-        continue;
-      }
-      if (isDoubleThrow(el.modelId) && k === "开关") {
-        propRows.push({
-          label: "开关位置",
-          value: Math.max(0, Math.min(2, Math.floor(Number(v) || 0))),
-          type: "select",
-          options: [[0, "断开"], [1, "左侧接通"], [2, "右侧接通"]],
-          disabled: !!el.locked,
-          onChange: (val) => {
-            if (el.locked) return;
-            el.properties[k] = Number(val);
-            this.syncPole(el);
-            this.scheduleSimulate();
-          },
-        });
+        propRows.push({ type: "stat", label: "默认状态", value: Number(v) ? "闭合" : "断开" });
         continue;
       }
       if (el.modelId === "Multimeter" && k === "状态") {
@@ -1628,7 +1619,7 @@ export class App {
     if (g) g.rotation.y = el.rotY;
     if (this.rails.selection === id) this._fitSelectBox(g);
     this.syncWires();
-    if (this.rails.selection === id && this.ui.isSummaryOpen(id)) this.showComponentSummary(el);
+
     this.scheduleSimulate();
   }
 
@@ -1724,14 +1715,9 @@ export class App {
       button.textContent = "×";
       button.setAttribute("aria-label", "断开此导线");
       button.dataset.pin = key;
-      button.addEventListener("pointerdown", (event) => {
-        event.stopPropagation();
-        button.dataset.armed = "true";
-      });
+      button.addEventListener("pointerdown", (event) => event.stopPropagation());
       button.addEventListener("click", (event) => {
         event.stopPropagation();
-        if (button.dataset.armed !== "true") return;
-        delete button.dataset.armed;
         const selected = this.rails.wireDeleteSelection || [];
         const wire = selected.find((candidate) =>
           `${candidate.source}:${candidate.sourcePin}` === key || `${candidate.target}:${candidate.targetPin}` === key);
@@ -1739,8 +1725,7 @@ export class App {
         this.experiment.removeWire(wire);
         this.syncWires();
         this.scheduleSimulate();
-        this.ui.removePins.classList.add("hidden");
-        this.rails.wireDeleteSelection = null;
+        this.cancelWire();
       });
       this.ui.removePins.appendChild(button);
     }
@@ -2067,20 +2052,19 @@ export class App {
     }
     for (const w of works) {
       const row = document.createElement("div");
-      row.className = "work-card";
+      row.className = "work-row";
       const preview = document.createElement("div");
-      preview.className = "work-preview";
-      preview.innerHTML = `<span>${new Date(w.savedAt).toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" })}</span>`;
+      preview.className = "work-thumb";
       if (w.thumbnail) {
         const image = document.createElement("img");
         image.src = w.thumbnail;
         image.alt = `${w.name}电路预览`;
-        preview.prepend(image);
+        preview.appendChild(image);
       }
       const docStatus = typeof w.doc?.Experiment?.StatusSave === "string" ? JSON.parse(w.doc.Experiment.StatusSave) : w.doc?.Experiment?.StatusSave;
       const previewModel = docStatus?.Elements?.[0]?.ModelID;
       if (!w.thumbnail && previewModel) thumbnail(previewModel).then((src) => {
-        const img = document.createElement("img"); img.src = src; img.alt = "电路预览元件"; preview.prepend(img);
+        const img = document.createElement("img"); img.src = src; img.alt = "电路预览元件"; preview.appendChild(img);
       }).catch(() => {});
       const info = document.createElement("div");
       info.className = "work-info";
@@ -2097,7 +2081,7 @@ export class App {
           return 0;
         }
       })();
-      meta.textContent = `${count} 个元件 · ${new Date(w.savedAt).toLocaleString("zh-CN")}`;
+      meta.textContent = `${count} 个元件 · ${new Date(w.savedAt).toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" })}`;
       info.append(nm, meta);
       const load = document.createElement("button");
       load.className = "btn work-load";
@@ -2238,52 +2222,12 @@ export class App {
   }
 
   updateLabels() {
-    // Unity GetLabel/CombineLabel 规则：有效数字+单位符号、零值省略、逗号合并
-    const fmt = (val, unit) => {
-      const v = Number(val);
-      if (!Number.isFinite(v) || v === 0) return "";
-      const abs = Math.abs(v);
-      const num = abs >= 100 ? v.toFixed(0) : abs >= 10 ? v.toFixed(1) : v.toFixed(2);
-      return `${num}${unit}`;
-    };
-    const entries = [];
+    // 元件上方不再常驻显示安培/伏特标签。读数统一进入右侧详细目录，
+    // 保留 LED/运动元件的同步逻辑。
     for (const el of this.experiment.elements) {
-      const g = this.elementObjects.get(el.id);
-      if (!g) continue;
-      this.syncLED(el, g);
-      const parts = [];
-      const st = el.statistics || {};
-      if (METER_MODELS.has(el.modelId)) {
-        // Unity RenderLabel 一比一：安培计/伏特计显示名义量程（如 0.6A / 3V），
-        // 灵敏电流计/微安表/电能表无世界标签（base 虚方法返回 ""）。
-        if (el.modelId === "Multimeter") {
-          // Unity TextDisplay 的 web 等价：屏显数字作浮动标签（GLB 屏幕无
-          // 动态贴图通道；模式 0 空串不显示）。GetDigitalText 一比一，见 meters.js。
-          parts.push(multimeterDisplay(el, st));
-        } else if (el.modelId === "Simple Ammeter" || el.modelId === "Simple Voltmeter") {
-          const nominal = st["名义量程"] ?? el.properties?.["名义量程"] ?? 0;
-          parts.push(fmt(nominal, el.modelId === "Simple Ammeter" ? "A" : "V"));
-        }
-        const text0 = parts.filter(Boolean).join(", ");
-        if (text0) {
-          const p0 = new THREE.Vector3(0, (g.userData.size?.y || 0.05) + 0.06, 0);
-          g.localToWorld(p0);
-          entries.push({ id: el.id, world: p0, text: text0 });
-        }
-        continue;
-      }
-      if ("电压" in st) parts.push(fmt(st["电压"], "V"));
-      if ("电流" in st) parts.push(fmt(st["电流"], "A"));
-      if ("功率" in st && !("电压" in st)) parts.push(fmt(st["功率"], "W"));
-      // 数字状态（Logic Output / 触发器）：H/L
-      if ("状态" in st) parts.push(st["状态"] ? "H" : "L");
-      const text = parts.filter(Boolean).join(", ");
-      if (!text) continue;
-      const p = new THREE.Vector3(0, (g.userData.size?.y || 0.05) + 0.06, 0);
-      g.localToWorld(p);
-      entries.push({ id: el.id, world: p, text });
+      const group = this.elementObjects.get(el.id);
+      if (group) this.syncLED(el, group);
     }
-    this.ui.updateLabels(entries, this.world.camera, this.world.renderer);
   }
 
   // 烧毁警示箭头（Unity RenderArrow + Arrow Animation 一比一）：

@@ -168,7 +168,7 @@ export class WireSystem {
       const pb = pinWorld(b, wire.targetPin);
       if (!pa || !pb) continue;
       // 平面障碍：除两端元件外的所有元件 AABB；检测盒外扩 8mm（导线半径
-      // 0.0045 的 ~2 倍）使「贴边」也被判相交，配合角点外扩 4mm 保证绕行段
+      // 0.0025 的 ~2 倍）使「贴边」也被判相交，配合角点外扩 4mm 保证绕行段
       // 与盒体留出净空（Unity 缩小碰撞盒+侧别惩罚的等效实现）
       const obstacles = [];
       for (const [id, g] of elementObjects) {
@@ -185,7 +185,7 @@ export class WireSystem {
       let view = this.views.get(wire);
       const curve = buildWirePath(pa, pb, obstacles);
       if (!view) {
-        const geometry = new THREE.TubeGeometry(curve, 24, 0.0045, 6, false);
+        const geometry = new THREE.TubeGeometry(curve, 24, 0.0025, 6, false);
         const material = new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.0 });
         const mesh = new THREE.Mesh(geometry, material);
         mesh.castShadow = true;
@@ -195,7 +195,7 @@ export class WireSystem {
       } else {
         view.curve = curve;
         view.mesh.geometry.dispose();
-        view.mesh.geometry = new THREE.TubeGeometry(curve, 24, 0.0045, 6, false);
+        view.mesh.geometry = new THREE.TubeGeometry(curve, 24, 0.0025, 6, false);
         view.mesh.material.color.setHex(color);
       }
     }

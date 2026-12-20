@@ -341,14 +341,12 @@ export class UI {
     return !this.componentSummary.classList.contains("hidden") && this.componentSummary.dataset.id === id;
   }
 
-  showComponentSummary(element, x, y) {
+  showComponentSummary(element, onDelete) {
     this.componentSummary.dataset.id = element.id;
     this.componentSummary.innerHTML = "";
-    const title = document.createElement("button");
+    const title = document.createElement("div");
     title.className = "summary-title";
     title.textContent = element.label;
-    title.setAttribute("aria-label", `${element.label}，打开详细属性`);
-    title.addEventListener("click", () => this.onExpandSummary?.(element.id));
     this.componentSummary.appendChild(title);
     const stats = Object.entries(element.properties).slice(0, 2);
     for (const [key, value] of stats) {
@@ -364,16 +362,21 @@ export class UI {
       row.append(label, number, suffix);
       this.componentSummary.appendChild(row);
     }
-    this.positionComponentSummary(x, y);
+    const footer = document.createElement("div");
+    footer.className = "summary-footer";
+    for (const [label, run] of [["删除", onDelete], ["详细", () => this.onExpandSummary?.(element.id)]]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = label === "删除" ? "btn danger" : "btn";
+      button.textContent = label;
+      button.onclick = run;
+      footer.appendChild(button);
+    }
+    this.componentSummary.appendChild(footer);
     this.componentSummary.classList.remove("hidden");
     this.componentActions.classList.remove("hidden");
   }
 
-  positionComponentSummary(x, y) {
-    this.componentSummary.style.left = "auto";
-    this.componentSummary.style.top = "0";
-    this.componentSummary.style.right = "0";
-  }
   openSaveDialog(defaultName, onSave) {
     this.onSave = onSave;
     const dialog = document.getElementById("save-dialog");
