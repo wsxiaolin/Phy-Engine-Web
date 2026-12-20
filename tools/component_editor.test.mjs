@@ -153,7 +153,7 @@ test("App passes parameter-specific keyboard configuration and applies full prec
   assert.equal(simulated, 1);
 });
 
-test("summary toolbar retains delete/details and adds confirmed model operations", () => {
+test("summary toolbar is reserved for immediate component operations", () => {
   for (const modelId of ["SPDT Switch", "Battery Source", "Simple Ammeter", "Transistor"]) {
     const el = { id: "component", modelId, locked: false, properties: { 开关: 0 } };
     const app = Object.create(App.prototype);
@@ -164,7 +164,13 @@ test("summary toolbar retains delete/details and adds confirmed model operations
     app.ui = { componentSummary: new Element(document), componentActions: new Element(document), showComponentSummary() {} };
     app.updateComponentOverlays = () => {};
     app.showComponentSummary(el);
-    assert.deepEqual(app.ui.componentActions.children.map((button) => button.attributes["aria-label"]), modelId === "SPDT Switch" ? ["左侧开关", "右侧开关", "删除元件", "展开详细菜单"] : ["删除元件", "展开详细菜单"]);
+    const expected = {
+      "SPDT Switch": ["固定位置", "翻转方向", "左侧开关", "右侧开关"],
+      "Battery Source": ["固定位置", "翻转方向", "切换非理想电源"],
+      "Simple Ammeter": ["固定位置", "翻转方向", "切换理想电表"],
+      "Transistor": ["固定位置", "翻转方向"],
+    }[modelId];
+    assert.deepEqual(app.ui.componentActions.children.map((button) => button.attributes["aria-label"]), expected);
   }
   assert.ok(source("app.js").includes("async init(onReady)"));
   assert.ok(source("app.js").includes("this._onReady?.()"));

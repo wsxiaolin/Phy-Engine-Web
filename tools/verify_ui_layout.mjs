@@ -7,7 +7,7 @@ const output = process.env.UI_SCREENSHOTS || "/tmp/phy-ui-verification";
 await mkdir(output, { recursive: true });
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM_PATH,
-  args: ["--no-sandbox", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+  args: ["--no-sandbox", "--use-gl=swiftshader", "--enable-webgl", "--enable-unsafe-swiftshader"],
 });
 const errors = [];
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
@@ -66,17 +66,16 @@ try {
   await page.waitForFunction(() => window.__app.experiment.elements.length === 1);
   const elementId = await page.evaluate(() => window.__app.experiment.elements[0].id);
   await page.evaluate((id) => window.__app.select(id), elementId);
-  assert.equal(await visible("#component-summary"), true);
-  assert.equal(await visible("#inspector"), false);
+  assert.equal(await visible("#component-summary"), false);
+  assert.equal(await visible("#inspector"), true);
+  assert.equal(await visible(".component-actions"), true);
   assert.equal(await page.locator("#palette").evaluate((el) => el.inert), false, "Placed component keeps the palette open");
   assert.equal(await page.locator(".component-actions button").count(), 2);
-  await page.locator('#component-summary button[title="固定位置"]').click();
+  await page.locator('.component-actions button[title="固定位置"]').click();
   assert.equal(await page.evaluate((id) => window.__app.experiment.getElement(id).locked, elementId), true);
   assert.equal(await page.evaluate((id) => JSON.parse(window.__app.experiment.toPlsave().Experiment.StatusSave).Elements.find((item) => item.Identifier === id).IsLocked, elementId), true);
-  await page.locator('#component-summary button[title="解锁位置"]').click();
+  await page.locator('.component-actions button[title="解锁位置"]').click();
   assert.equal(await page.evaluate((id) => window.__app.experiment.getElement(id).locked, elementId), false);
-  await page.locator('.component-actions button[title="展开详细菜单"]').click();
-  assert.equal(await visible("#inspector"), true);
   const rotationBefore = await page.evaluate((id) => window.__app.experiment.getElement(id).rotY || 0, elementId);
   await page.locator("#inspector .insp-actions").getByRole("button", { name: "旋转", exact: true }).click();
   const rotationAfter = await page.evaluate((id) => ({
@@ -87,11 +86,7 @@ try {
   assert.ok(Math.abs(rotationAfter.mesh - rotationAfter.model) < 1e-6);
   assert.equal((await page.locator('.row[data-property="角度 Y"] .stat').textContent()).trim(), `${(rotationAfter.model * 180 / Math.PI).toFixed(1)} °`);
   assert.equal(await visible("#inspector"), true, "Rotation keeps details open");
-  assert.equal(await visible(".component-actions"), false, "Rotation does not restore the floating toolbar");
-  await page.click("#inspector-close");
-  assert.equal(await visible("#component-summary"), true, "Closing details returns to the component summary");
-  await page.locator(".summary-title").click();
-  near((await page.locator("#inspector").boundingBox()).height, 800);
+  assert.equal(await visible(".component-actions"), true, "Immediate controls stay available in details");
   await page.locator(".stat-chart").first().click();
   assert.equal(await visible("#chart-panel"), true);
   await page.waitForFunction(() => document.getElementById("chart-line").getAttribute("d").includes("L"));
@@ -146,7 +141,6 @@ try {
     await screenshot(`menu-${viewport.width}`);
     await page.click("#menu-close", { force: true });
     await page.evaluate((id) => window.__app.select(id), elementId);
-    await page.locator(".summary-title").click();
     await page.locator(".row.editable").filter({ hasText: "输出电压" }).click();
     const modal = await page.locator(".vdlg-card").boundingBox();
     assert.ok(modal.x >= 0 && modal.x + modal.width <= viewport.width);
@@ -157,15 +151,17 @@ try {
   await page.click("#btn-more");
   await page.click('[data-act="save-work"]');
   assert.equal(await visible("#save-dialog"), true);
+  assert.ok((await page.locator(".save-card").boundingBox()).width <= 420);
   await page.locator("#save-name").fill("本地测试电路");
   await page.locator('#save-form button[type="submit"]').click();
   assert.equal(await visible("#save-dialog"), false);
   await page.click("#btn-more");
   await page.click('[data-act="works"]');
   assert.equal(await visible("#works-panel"), true);
-  assert.equal(await page.locator(".work-card").count(), 1);
-  assert.equal(await page.locator(".work-preview img").count(), 1);
-  await page.locator(".work-card .work-load").click();
+  assert.ok((await page.locator("#works-panel").boundingBox()).width <= 330);
+  assert.equal(await page.locator(".work-row").count(), 1);
+  assert.equal(await page.locator(".work-thumb img").count(), 1);
+  await page.locator(".work-row .work-load").click();
   assert.equal(await visible("#works-panel"), false);
   console.log("PASS save-name dialog, thumbnail-backed local works and load");
   assert.deepEqual(errors, []);

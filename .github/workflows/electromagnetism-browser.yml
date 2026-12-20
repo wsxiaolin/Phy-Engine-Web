@@ -1,0 +1,65 @@
+name: Electromagnetism browser parity
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "web/electromagnet.html"
+      - "web/src/electromagnet.css"
+      - "web/src/electromagnet.js"
+      - "web/src/electromagnetism/**"
+      - "tools/electromagnetism_browser_acceptance.mjs"
+      - ".github/workflows/electromagnetism-browser.yml"
+      - "web/package.json"
+      - "web/package-lock.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: electromagnetism-browser-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser-parity:
+    name: Rust-backed UI acceptance and screenshots
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      NODE_OPTIONS: --max-old-space-size=2048
+    steps:
+      - name: Check out source and LFS assets
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        run: npm ci --prefix web
+
+      - name: Build static web pages and Rust WASM
+        run: npm run build --prefix web
+
+      - name: Install Chromium and Playwright runner
+        run: |
+          npm install --no-save --prefix web playwright@1.51.1
+          npx --prefix web playwright install --with-deps chromium
+
+      - name: Run EM UI acceptance and capture comparable states
+        run: node tools/electromagnetism_browser_acceptance.mjs
+
+      - name: Upload EM screenshots and acceptance logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: electromagnetism-browser-artifacts
+          path: artifacts/electromagnetism-browser/
+          if-no-files-found: warn
+          retention-days: 14
