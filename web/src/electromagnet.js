@@ -239,12 +239,15 @@ function drawBody(object) {
     const radius = (model.test ? 15 : 42) * uiScale;
     const positive = object.chargeC > 0;
     ctx.save();
-    const gradient = ctx.createRadialGradient(x - radius * .25, y - radius * .3, 0, x, y, radius);
-    gradient.addColorStop(0, positive ? "#ff998a" : "#6eebff"); gradient.addColorStop(.72, positive ? "#e95950" : "#20aeda"); gradient.addColorStop(.94, positive ? "#fb8881" : "#5ce6fc"); gradient.addColorStop(1, positive ? "#ffb8a0" : "#b4faff");
-    ctx.fillStyle = gradient; ctx.shadowBlur = (model.test ? 6 : 25) * uiScale; ctx.shadowColor = positive ? "#ff746a" : "#38dfff";
+    const gradient = ctx.createRadialGradient(x - radius * .28, y - radius * .34, 0, x, y, radius);
+    if (positive) {
+      gradient.addColorStop(0, "#fff0dc"); gradient.addColorStop(.24, "#ff9a80"); gradient.addColorStop(.68, "#e9564b"); gradient.addColorStop(1, "#bd3b47");
+    } else {
+      gradient.addColorStop(0, "#e9ffff"); gradient.addColorStop(.24, "#75e8f1"); gradient.addColorStop(.68, "#27b9d8"); gradient.addColorStop(1, "#147e9f");
+    }
+    ctx.fillStyle = gradient; ctx.shadowBlur = (model.test ? 3 : 13) * uiScale; ctx.shadowColor = positive ? "#ff746a" : "#38dfff";
     ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
-    ctx.save(); ctx.clip(); if (texture.complete && texture.naturalWidth) { ctx.globalCompositeOperation = "soft-light"; ctx.globalAlpha = .65; ctx.drawImage(texture, x - radius, y - radius, radius * 2, radius * 2); } ctx.restore();
-    ctx.strokeStyle = "#ddfcff"; ctx.lineWidth = (model.test ? 1.5 : 2) * uiScale; ctx.stroke();
+    ctx.save(); ctx.clip(); if (texture.complete && texture.naturalWidth) { ctx.globalCompositeOperation = "soft-light"; ctx.globalAlpha = .42; ctx.drawImage(texture, x - radius, y - radius, radius * 2, radius * 2); } ctx.restore();
     ctx.strokeStyle = "white"; ctx.lineWidth = (model.test ? 2 : 5) * uiScale; ctx.beginPath(); ctx.moveTo(x - radius * .48, y); ctx.lineTo(x + radius * .48, y); if (positive) { ctx.moveTo(x, y - radius * .48); ctx.lineTo(x, y + radius * .48); } ctx.stroke(); ctx.restore();
   } else if (object.type === "magnet") {
     const direction = directionVector(object.angleDegrees);

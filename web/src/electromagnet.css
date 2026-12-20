@@ -12,3 +12,48 @@
 dialog { border: 0; border-radius: 16px; width: min(720px,90vw); color: #333; padding: 24px; font-size: 18px; } dialog::backdrop { background: #130b2055; } dialog header { display: flex; align-items: center; justify-content: space-between; } dialog header h2 { margin: 0; font-size: 24px; } dialog header button { width: 42px; height: 42px; padding: 5px; background: #eee; border-radius: 50%; } dialog header svg { width: 100%; height: 100%; } dialog p { line-height: 1.7; } dialog label { display: flex; justify-content: space-between; margin: 14px 0; gap: 12px; } dialog select, dialog input { max-width: 230px; padding: 7px; } dialog .readout { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 @media(max-aspect-ratio: 6/5) { :root { --inspector: min(48vw,calc(559px * var(--s))); } .tool-tray { height: calc(270px * var(--s)); flex-direction: column; } .category-tabs { height: calc(49px * var(--s)); padding-left: calc(16px * var(--s)); } .tool-cards { padding: calc(14px * var(--s)); } .property-row { font-size: calc(28px * var(--s)); flex-wrap: wrap; padding: calc(7px * var(--s)) 0; } .property-header h1 { font-size: calc(29px * var(--s)); } .property-row input { max-width: 85px; } .group-heading { font-size: calc(27px * var(--s)); } }
 @media(prefers-reduced-motion:reduce) { * { scroll-behavior: auto !important; } }
+
+/* Shared sphere finish: quiet highlights, fine grain and an unbroken silhouette. */
+.tool-tray { background: rgba(250, 247, 252, .91); backdrop-filter: blur(6px); }
+.tool-card { background: rgba(255, 255, 255, .91); }
+.charge-preview { background: radial-gradient(circle at 36% 27%, #e6ffff 0, #75eaf3 18%, #36c8e2 53%, #148bab 100%); box-shadow: 0 5px 12px rgba(11, 80, 111, .2); }
+.charge-preview.negative-preview { background: radial-gradient(circle at 36% 27%, #e6ffff 0, #75eaf3 18%, #36c8e2 53%, #148bab 100%); }
+.charge-preview.positive-preview { background: radial-gradient(circle at 36% 27%, #fff0dc 0, #ff9c83 18%, #ec594f 53%, #b83443 100%); box-shadow: 0 5px 12px rgba(112, 31, 51, .2); }
+.charge-preview::after { inset: 4%; background: url("./electromagnetism/surface.svg") center / cover; mix-blend-mode: soft-light; opacity: .42; }
+.property-advanced { margin: calc(12px * var(--s)) calc(16px * var(--s)); padding: 0 calc(16px * var(--s)) calc(10px * var(--s)); border-radius: calc(10px * var(--s)); background: #fff; color: #34373b; }
+.property-advanced summary { display: flex; align-items: center; min-height: calc(62px * var(--s)); cursor: pointer; list-style: none; font-size: calc(27px * var(--s)); color: #40637b; }
+.property-advanced summary::-webkit-details-marker { display: none; }
+.property-advanced summary::after { content: "+"; margin-left: auto; padding-left: 10px; color: #398caf; font-size: 1.2em; }
+.property-advanced[open] summary::after { content: "−"; }
+.property-advanced label { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: calc(62px * var(--s)); border-top: 1px solid #edf0f2; font-size: calc(24px * var(--s)); }
+.property-advanced input { width: min(54%, 220px); min-width: 0; padding: 5px 8px; border: 1px solid #cbd4dc; border-radius: 6px; background: #fff; }
+
+@media(max-aspect-ratio: 6/5) {
+  .scene-navigation { top: max(var(--gap), env(safe-area-inset-top, 0px)); left: max(var(--gap), env(safe-area-inset-left, 0px)); }
+  .simulation-controls { right: max(var(--gap), env(safe-area-inset-right, 0px)); bottom: max(var(--gap), env(safe-area-inset-bottom, 0px)); }
+  .tool-tray {
+    left: max(var(--gap), env(safe-area-inset-left, 0px));
+    right: calc(var(--button) + 2 * var(--gap) + env(safe-area-inset-right, 0px));
+    bottom: max(var(--gap), env(safe-area-inset-bottom, 0px));
+    height: clamp(136px, calc(300px * var(--s)), 196px);
+    min-width: 0;
+    flex-direction: column;
+    overflow: hidden;
+    border-radius: 12px;
+    background: rgba(250, 247, 252, .95);
+  }
+  .category-tabs { width: 100%; height: 30px; min-height: 30px; flex: 0 0 30px; gap: 0; padding: 0 6px; align-items: stretch; }
+  .category-tabs button { height: 100%; padding: 0 clamp(6px, 1.7vw, 12px); font-size: clamp(14px, 3.1vw, 18px); line-height: 1; }
+  .tool-scroll-hint { display: block; flex: 0 0 18px; height: 18px; padding: 0 10px; color: #426d85; background: linear-gradient(90deg, transparent, rgba(232, 244, 250, .72)); font-size: 10px; line-height: 18px; text-align: right; pointer-events: none; }
+  .tool-cards { width: 100%; min-width: 0; min-height: 0; height: auto; flex: 1 1 auto; gap: 8px; padding: 0 12px 5px; align-items: stretch; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; scroll-padding-inline: 12px; scroll-snap-type: x proximity; scrollbar-width: auto; scrollbar-color: #4889a8 rgba(64, 115, 143, .16); touch-action: pan-x; }
+  .tool-cards::-webkit-scrollbar { height: 7px; }
+  .tool-cards::-webkit-scrollbar-track { border-radius: 8px; background: rgba(64, 115, 143, .16); }
+  .tool-cards::-webkit-scrollbar-thumb { border: 1px solid rgba(255, 255, 255, .7); border-radius: 8px; background: #4889a8; }
+  .tool-card { width: clamp(82px, 22vw, 120px); min-width: clamp(82px, 22vw, 120px); height: auto; min-height: 68px; padding: 0 0 5px; border-radius: 10px; font-size: clamp(12px, 3.1vw, 16px); scroll-snap-align: start; }
+  .tool-card > span:last-child { max-width: 100%; padding: 0 4px; font-size: inherit; line-height: 1.15; white-space: normal; text-align: center; text-wrap: balance; }
+  .charge-preview { top: 6px; width: 48px; height: 48px; }
+  .property-advanced { margin: 10px 8px; padding: 0 12px 8px; }
+  .property-advanced summary { min-height: 44px; font-size: 17px; }
+  .property-advanced label { min-height: 44px; font-size: 15px; }
+  .property-advanced input { max-width: 58%; font-size: 16px; }
+}

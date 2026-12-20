@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="description" content="电磁实验：电荷、磁铁、场线与运动数据。" />
   <title>电磁实验 · Physics Lab</title>
 </head>
@@ -46,14 +46,15 @@
       </section>
       <section id="tool-tray" class="tool-tray" aria-label="添加电磁元件">
         <div class="category-tabs" role="tablist" aria-label="电磁元件分类"><button id="electrostatic-tab" role="tab" aria-selected="true" aria-controls="electrostatic-tools" tabindex="0">静电场</button><button id="magnetostatic-tab" role="tab" aria-selected="false" aria-controls="magnetostatic-tools" tabindex="-1">静磁场</button></div>
-        <div id="electrostatic-tools" class="tool-cards" role="tabpanel" aria-labelledby="electrostatic-tab">
+        <div class="tool-scroll-hint" aria-hidden="true">左右滑动查看更多</div>
+        <div id="electrostatic-tools" class="tool-cards" role="tabpanel" aria-label="静电场元件，可横向浏览全部 5 种工具" aria-labelledby="electrostatic-tab">
           <button class="tool-card" type="button" data-tool="negative" aria-pressed="false"><span class="charge-preview negative-preview" aria-hidden="true"></span><span>负电荷</span></button>
           <button class="tool-card" type="button" data-tool="negative-test" aria-pressed="false"><span class="charge-preview negative-preview test-preview" aria-hidden="true"></span><span>负试验电荷</span></button>
           <button class="tool-card" type="button" data-tool="positive" aria-pressed="false"><span class="charge-preview positive-preview" aria-hidden="true"></span><span>正电荷</span></button>
           <button class="tool-card" type="button" data-tool="positive-test" aria-pressed="false"><span class="charge-preview positive-preview test-preview" aria-hidden="true"></span><span>正试验电荷</span></button>
           <button class="tool-card" type="button" data-tool="uniform-electric" aria-pressed="false"><span class="uniform-electric-preview" aria-hidden="true"><i>↓</i><i>↓</i><i>↓</i></span><span>匀强电场</span></button>
         </div>
-        <div id="magnetostatic-tools" class="tool-cards" role="tabpanel" aria-labelledby="magnetostatic-tab" hidden>
+        <div id="magnetostatic-tools" class="tool-cards" role="tabpanel" aria-label="静磁场元件，可横向浏览全部 3 种工具" aria-labelledby="magnetostatic-tab" hidden>
           <button class="tool-card" type="button" data-tool="magnet" aria-pressed="false"><span class="magnet-preview" aria-hidden="true"><i>S</i><i>N</i></span><span>条形磁铁</span></button>
           <button class="tool-card" type="button" data-tool="compass" aria-pressed="false"><span class="compass-preview" aria-hidden="true"><i></i></span><span>指南针</span></button>
           <button class="tool-card" type="button" data-tool="uniform-magnetic" aria-pressed="false"><span class="uniform-magnetic-preview" aria-hidden="true">⊗ ⊗<br/>⊗ ⊗</span><span>匀强磁场</span></button>
