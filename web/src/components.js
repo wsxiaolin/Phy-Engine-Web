@@ -1,25 +1,34 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { byId, pinsOf } from "./catalog.js";
+import { getPortalStartupGeneration, notifyPortalResourceProgress } from "./embed-bridge.js";
 
 const loader = new GLTFLoader();
 const templateCache = new Map();
 
 async function template(modelId) {
   if (templateCache.has(modelId)) return templateCache.get(modelId);
-  const entry = byId(modelId);
-  if (!entry) throw new Error("unknown model: " + modelId);
-  const gltf = await loader.loadAsync(`${import.meta.env.BASE_URL}assets/components/${entry.glb}`);
-  const src = gltf.scene;
-  src.traverse((o) => {
-    if (o.isMesh) {
-      o.castShadow = true;
-      o.receiveShadow = true;
-      if (o.material && o.material.map) o.material.map.colorSpace = THREE.SRGBColorSpace;
-    }
-  });
-  templateCache.set(modelId, src);
-  return src;
+  const generation = getPortalStartupGeneration();
+  notifyPortalResourceProgress("component", "loading", undefined, generation);
+  try {
+    const entry = byId(modelId);
+    if (!entry) throw new Error("unknown model: " + modelId);
+    const gltf = await loader.loadAsync(`${import.meta.env.BASE_URL}assets/components/${entry.glb}`);
+    const src = gltf.scene;
+    src.traverse((o) => {
+      if (o.isMesh) {
+        o.castShadow = true;
+        o.receiveShadow = true;
+        if (o.material && o.material.map) o.material.map.colorSpace = THREE.SRGBColorSpace;
+      }
+    });
+    templateCache.set(modelId, src);
+    notifyPortalResourceProgress("component", "ready", undefined, generation);
+    return src;
+  } catch (error) {
+    notifyPortalResourceProgress("component", "failed", error, generation);
+    throw error;
+  }
 }
 
 const PIN_RADIUS = 0.008;
