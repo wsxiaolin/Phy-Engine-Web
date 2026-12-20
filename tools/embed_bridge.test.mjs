@@ -290,6 +290,7 @@ test('progress failure payloads use only allowlisted stages and error categories
     [new Error('HTTP 404 at https://host.example/private?token=secret'), 'http', 404],
     [new Error('HTTP/1.1 502 Bad Gateway'), 'http', 502],
     [new Error('HTTP status code 503 for the room download'), 'http', 503],
+    [Object.assign(new Error('fetch for "https://host.example/private?token=secret" responded with 403: Forbidden'), { response: { status: 403 } }), 'http', 403],
     [new Error('Unexpected token at position 401'), 'parse', undefined],
     [new Error('Failed to load https://host.example/release/500/?token=404'), 'network', undefined],
     [new Error('opaque internal details with secret'), 'unknown', undefined],
@@ -514,4 +515,22 @@ test('first-frame UI preparation failures are not attributed to the initialized 
   assert.equal(failure.diagnostic.category, 'runtime');
   assert.equal(fixture.frames.length, 0);
   assert.equal(state.responses.some(event => event.type === 'editor:ready'), false);
+});
+
+test('catalog loading preserves the HTTP status of a failed response', async () => {
+  const catalogSource = await readFile(new URL('../web/src/catalog.js', import.meta.url), 'utf8');
+  const run = async (fetchImpl) => {
+    const context = vm.createContext({ fetch: fetchImpl, Promise });
+    vm.runInContext(catalogSource.replace(/^export /gm, '').replaceAll('import.meta.env.BASE_URL', '"./"'), context);
+    return context.loadCatalog();
+  };
+  const failed = await run(async (url) => ({ ok: false, status: url.endsWith('chips.json') ? 503 : 404, json: async () => ({}) }))
+    .then(() => null, error => error);
+  assert.equal(failed.status, 404);
+  assert.equal(failed.message.includes('HTTP 404'), true);
+  const loaded = await run(async (url) => ({
+    ok: true, status: 200,
+    json: async () => url.endsWith('chips.json') ? { chip: {} } : [{ ModelID: 'Resistor' }],
+  }));
+  assert.equal(loaded[0].ModelID, 'Resistor');
 });
