@@ -15,6 +15,10 @@ export const UNITY_COMPASS = Object.freeze({
   needleLengthM: 0.05,
 });
 
+/** Normalize a world angle to the display interval [0, 360). */
+export const normalizeDegrees = (value) => ((value % 360) + 360) % 360;
+export const displayDegrees = (value) => normalizeDegrees(Number(normalizeDegrees(value).toFixed(1))).toFixed(1);
+
 /** Project Unity's +Z-based world direction into the canvas's x-right/y-down frame. */
 export function compassScreenDirection(angleDegrees) {
   const [x, , z] = directionVector(angleDegrees);

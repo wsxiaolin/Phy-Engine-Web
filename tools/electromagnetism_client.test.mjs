@@ -6,6 +6,7 @@ import {
   bodyVectorIndicators,
   compassScreenDirection,
   createClientObject,
+  displayDegrees,
   forceOnBody,
   kineticEnergy,
   sourceMassDisplay,
@@ -67,6 +68,14 @@ test("Rust electric field advances a free test charge and records real energy sa
   assert.equal(electron.history.length, 1);
   assert.equal(electron.history[0].time, .02);
   assert.ok(Math.abs(electron.history[0].energy - kineticEnergy(electron)) < 1e-30);
+});
+
+test("displayed angles stay in [0, 360) after one-decimal rounding", () => {
+  assert.equal(displayDegrees(0), "0.0");
+  assert.equal(displayDegrees(359.94), "359.9");
+  assert.equal(displayDegrees(359.96), "0.0");
+  assert.equal(displayDegrees(-0.04), "0.0");
+  assert.equal(displayDegrees(720.04), "0.0");
 });
 
 test("compass canvas needle and Rust dipole share the +Z-based angle convention", () => {

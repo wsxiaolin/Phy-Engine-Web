@@ -2,7 +2,7 @@ import "./electromagnet.css";
 import { initElectromagnetismEngine } from "./electromagnetism/engine.js";
 import { canvasKeyAction } from "./electromagnetism/canvas-keyboard.js";
 import { MAX_MAGNETS, MAX_OBJECTS, MODELS, WORLD, clampPosition, directionVector } from "./electromagnetism/scene.js";
-import { CLIENT_LABELS, DEFAULT_SETTINGS, bodyVectorIndicators, buildClientRequest, compassScreenDirection, createClientObject, forceOnBody, kineticEnergy, sourceMassDisplay, stepClient } from "./electromagnetism/client-scene.js";
+import { CLIENT_LABELS, DEFAULT_SETTINGS, bodyVectorIndicators, buildClientRequest, compassScreenDirection, createClientObject, displayDegrees, forceOnBody, kineticEnergy, sourceMassDisplay, stepClient } from "./electromagnetism/client-scene.js";
 
 const $ = (selector) => document.querySelector(selector);
 const canvas = $("#field-canvas");
@@ -152,7 +152,7 @@ function updateMeasurements() {
   if ($("#speed-readout")) $("#speed-readout").innerHTML = display(speedFormat(object.locked ? 0 : Math.hypot(...object.velocity)));
   if ($("#energy-readout")) $("#energy-readout").innerHTML = display(energyFormat(object.locked ? 0 : kineticEnergy(object)));
   const angleInput = $("#property-content input[data-property=\"angleDegrees\"]");
-  if (angleInput && document.activeElement !== angleInput) angleInput.value = normalizeDegrees(object.angleDegrees).toFixed(1);
+  if (angleInput && document.activeElement !== angleInput) angleInput.value = displayDegrees(object.angleDegrees);
   for (const [axis, property] of [[0, "x"], [2, "z"]]) {
     const input = $(`#property-content input[data-property="${property}"]`);
     if (input && document.activeElement !== input) input.value = object.position[axis].toFixed(4);
