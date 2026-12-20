@@ -139,10 +139,10 @@ export class App {
     await loadRoom(this.world.roomGroup);
     setLoading(70, "正在启动电路引擎…");
     await initEngine();
+    // Frame preparation and the first synchronous render belong to the same phase.
+    notifyPortalProgress("editor-ready", "loading");
     this.firstFrameMs = performance.now() - t0;
     this.ui.setPerf(`首屏 ${this.firstFrameMs.toFixed(0)} ms`);
-    // Mark the first-frame phase before the synchronous render; a render failure belongs here.
-    notifyPortalProgress("editor-ready", "loading");
     this.loop();
     // 等首帧真正渲染出画面后再收起加载占位，杜绝“空加载”。
     requestAnimationFrame(() =>

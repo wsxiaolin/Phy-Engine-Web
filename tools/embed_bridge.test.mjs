@@ -481,3 +481,21 @@ test('a failed thumbnail cannot suppress a subsequent real scene startup failure
   assert.equal(failure.stage, 'scene');
   assert.equal(failure.diagnostic.status, 502);
 });
+
+
+test('first-frame UI preparation failures are not attributed to the initialized WASM', async () => {
+  const state = harness({});
+  state.context.beginPortalStartup();
+  const fixture = makeApp(state);
+  state.context.initEngine = async () => state.context.notifyPortalProgress('wasm', 'ready');
+  state.context.loadRoom = compileRoomLoader(state, async () => ({ scene: { scale: {}, traverse() {} } }));
+  fixture.app.world.roomGroup = { add() {} };
+  fixture.app.ui.setPerf = () => { throw new Error('frame UI failed'); };
+  await assert.rejects(fixture.init.call(fixture.app, () => state.context.notifyPortal('editor:ready')), /frame UI failed/);
+  runMainCatch(state, new Error('frame UI failed'));
+  const failure = state.responses.find(event => event.type === 'editor:error');
+  assert.equal(failure.stage, 'editor-ready');
+  assert.equal(failure.diagnostic.category, 'runtime');
+  assert.equal(fixture.frames.length, 0);
+  assert.equal(state.responses.some(event => event.type === 'editor:ready'), false);
+});
