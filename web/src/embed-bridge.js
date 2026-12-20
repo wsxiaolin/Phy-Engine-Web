@@ -26,7 +26,8 @@ function trustedParentMessage(event) {
 }
 
 function httpStatus(error, message) {
-  const rawStatus = error?.status ?? error?.statusCode;
+  // GLTFLoader's HttpError keeps the failing Response on `response` instead of a top-level status.
+  const rawStatus = error?.status ?? error?.statusCode ?? error?.response?.status;
   const direct = typeof rawStatus === "number" || (typeof rawStatus === "string" && /^\d{3}$/.test(rawStatus))
     ? Number(rawStatus) : NaN;
   if (Number.isInteger(direct) && direct >= 100 && direct <= 599) return direct;

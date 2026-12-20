@@ -6,11 +6,20 @@ let _chips = null;
 // Pin data is generated into build/assets/catalog.json from Unity prefabs by tools/extract_components.py.
 // This module loads that catalogue and owns the frontend model support list.
 
+async function fetchJson(path) {
+  const response = await fetch(path);
+  if (!response.ok) {
+    // Keep the real response status; a failed fetch must not be mistaken for valid JSON.
+    throw Object.assign(new Error(`HTTP ${response.status} while loading ${path}`), { status: response.status });
+  }
+  return response.json();
+}
+
 export async function loadCatalog() {
   if (_catalog) return _catalog;
   const [cat, chips] = await Promise.all([
-    fetch(`${import.meta.env.BASE_URL}assets/catalog.json`).then((r) => r.json()),
-    fetch(`${import.meta.env.BASE_URL}assets/chips.json`).then((r) => r.json()),
+    fetchJson(`${import.meta.env.BASE_URL}assets/catalog.json`),
+    fetchJson(`${import.meta.env.BASE_URL}assets/chips.json`),
   ]);
   _catalog = cat;
   _chips = chips;
