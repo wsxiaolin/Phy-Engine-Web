@@ -12,7 +12,10 @@ function harness(app) {
   const responses = [];
   const handlers = {};
   const parent = { postMessage: message => responses.push(message) };
-  const window = { parent, addEventListener: (type, handler) => { handlers[type] = handler; } };
+  const window = {
+    parent,
+    addEventListener: (type, handler) => { (handlers[type] ||= []).push(handler); },
+  };
   const context = vm.createContext({
     window, location: { origin, search: '?portal=1' }, URLSearchParams, setTimeout, clearTimeout,
     document: { createElement: () => ({ getContext: () => ({ drawImage() {} }), toDataURL: () => 'thumbnail' }) },
@@ -20,11 +23,86 @@ function harness(app) {
   });
   vm.runInContext(`${bridgeSource}\nconnectPortal(app);`, context);
   return {
+    context,
     responses,
-    pagehide: event => handlers.pagehide(event),
-    send: (data, source = parent, eventOrigin = origin) => handlers.message({ source, origin: eventOrigin, data: { channel, ...data } }),
+    pagehide: event => (handlers.pagehide || []).forEach(handler => handler(event)),
+    send: (data, source = parent, eventOrigin = origin) =>
+      (handlers.message || []).forEach(handler => handler({ source, origin: eventOrigin, data: { channel, ...data } })),
   };
 }
+
+test('startup progress is replayed after a late portal init with safe failure details', () => {
+  const state = harness({ engine: { destroy() {} } });
+  state.context.notifyPortalProgress('scene', 'loading');
+  state.responses.length = 0;
+  state.send({ type: 'portal:init' });
+  assert.equal(state.responses[0].channel, channel);
+  assert.equal(state.responses[0].type, 'editor:progress');
+  assert.equal(state.responses[0].stage, 'scene');
+  assert.equal(state.responses[0].state, 'loading');
+  assert.equal(state.responses[0].revision, 1);
+  assert.equal(state.responses[0].replay, true);
+
+  state.responses.length = 0;
+  state.context.notifyPortalError('wasm', new Error('fetch https://example.test/private?token=secret returned HTTP 503'));
+  assert.equal(state.responses[0].type, 'editor:progress');
+  assert.equal(state.responses[0].error.category, 'http');
+  assert.equal(state.responses[0].error.status, 503);
+  assert.equal(state.responses[0].error.message, undefined);
+  assert.equal(state.responses[1].type, 'editor:error');
+  assert.equal(state.responses[1].error.category, 'http');
+  assert.equal(state.responses[1].error.status, 503);
+  assert.equal(JSON.stringify(state.responses).includes('secret'), false);
+
+  state.responses.length = 0;
+  state.context.notifyPortalProgress('editor-ready', 'ready');
+  state.responses.length = 0;
+  state.send({ type: 'portal:init' });
+  assert.equal(state.responses[0].type, 'editor:progress');
+  assert.equal(state.responses[0].stage, 'editor-ready');
+  assert.equal(state.responses[0].state, 'ready');
+  assert.equal(state.responses[1].type, 'editor:ready');
+  state.pagehide({ persisted: false });
+  state.context.notifyPortalProgress('editor-ready', 'ready');
+  assert.equal(state.responses.length, 2);
+});
+
+test('progress failure payloads use only allowlisted stages and error categories', () => {
+  const state = harness({});
+  const cases = [
+    [new Error('Failed to fetch https://host.example/assets/room.glb?key=private'), 'network', undefined],
+    [new Error('Module script has an unsupported MIME type: text/html?secret=yes'), 'mime', undefined],
+    [new Error('Unexpected token < in JSON response from /private?document=secret'), 'parse', undefined],
+    [new Error('WebAssembly.compile(): invalid magic word'), 'runtime', undefined],
+    [new Error('HTTP 404 at https://host.example/private?token=secret'), 'http', 404],
+    [new Error('opaque internal details with secret'), 'unknown', undefined],
+  ];
+  for (const [error, category, status] of cases) {
+    state.responses.length = 0;
+    state.context.notifyPortalError('wasm', error);
+    assert.equal(state.responses[0].stage, 'wasm');
+    assert.equal(state.responses[0].state, 'failed');
+    assert.equal(state.responses[0].error.category, category);
+    assert.equal(state.responses[0].error.status, status);
+    assert.equal(JSON.stringify(state.responses).includes('secret'), false);
+    assert.equal(JSON.stringify(state.responses).includes('https://'), false);
+  }
+  state.responses.length = 0;
+  state.context.notifyPortalError('untrusted-stage', new Error('private detail'));
+  assert.equal(state.responses[0].stage, 'bootstrap');
+  assert.deepEqual(Object.keys(state.responses[0]).sort(), ['channel', 'error', 'revision', 'stage', 'state', 'type']);
+});
+
+test('progress and error messages require the exact parent origin and window', () => {
+  const state = harness({});
+  state.context.notifyPortalProgress('catalog', 'loading');
+  state.responses.length = 0;
+  state.send({ type: 'portal:init' });
+  state.send({ type: 'portal:init' }, {}, origin);
+  state.send({ type: 'portal:init' }, {}, 'https://other.example');
+  assert.equal(state.responses.length, 1);
+  assert.equal(state.responses[0].replay, true);
+});
 
 const save = name => ({ Experiment: { Type: 0, StatusSave: JSON.stringify({ Elements: [], Wires: [] }), Subject: name } });
 

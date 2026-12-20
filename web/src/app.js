@@ -10,7 +10,7 @@ import { METER_MODELS, MULTIMETER_MODES, expandMeters, meterStatistics, multimet
 import { setLoading } from "./loading.js";
 import { saveAutosave, loadAutosave, saveWork, listWorks, deleteWork } from "./storage.js";
 import { queryExperiments, getExperiment, toLocalDoc } from "./community.js";
-import { isPortalEmbedded, notifyPortal } from "./embed-bridge.js";
+import { isPortalEmbedded, notifyPortal, notifyPortalProgress } from "./embed-bridge.js";
 import { applyInteraction, interactionActions, isDoubleThrow, isMomentary, isPushButtonHit, movedPastTap, pointerReleaseAction, poleAngle, setPosePairVisibility, switchState } from "./interactions.js";
 
 const SNAP = 0; // Unity has no grid snapping; free continuous placement.
@@ -143,6 +143,7 @@ export class App {
     this.ui.setPerf(`首屏 ${this.firstFrameMs.toFixed(0)} ms`);
     this.loop();
     // 等首帧真正渲染出画面后再收起加载占位，杜绝“空加载”。
+    notifyPortalProgress("editor-ready", "loading");
     requestAnimationFrame(() =>
       requestAnimationFrame(async () => {
         try {

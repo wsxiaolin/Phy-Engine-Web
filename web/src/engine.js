@@ -1,14 +1,30 @@
 // Thin wrapper around the Phy-Engine WASM build (build/wasm/phy_engine.{js,wasm}).
 // Handles string marshalling and the load -> build -> analyze -> write-back path.
+import { notifyPortalError, notifyPortalProgress } from "./embed-bridge.js";
 
 let Module = null;
 
 export async function initEngine() {
   if (Module) return Module;
   const url = new URL(`${import.meta.env.BASE_URL}wasm/phy_engine.js`, document.baseURI).href;
-  const mod = await import(/* @vite-ignore */ url);
-  Module = await mod.default({ locateFile: (p) => `${import.meta.env.BASE_URL}wasm/${p}` });
-  return Module;
+  notifyPortalProgress("engine-js", "loading");
+  let mod;
+  try {
+    mod = await import(/* @vite-ignore */ url);
+    notifyPortalProgress("engine-js", "ready");
+  } catch (error) {
+    notifyPortalError("engine-js", error);
+    throw error;
+  }
+  notifyPortalProgress("wasm", "loading");
+  try {
+    Module = await mod.default({ locateFile: (p) => `${import.meta.env.BASE_URL}wasm/${p}` });
+    notifyPortalProgress("wasm", "ready");
+    return Module;
+  } catch (error) {
+    notifyPortalError("wasm", error);
+    throw error;
+  }
 }
 
 function cstr(s) {

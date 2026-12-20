@@ -65,11 +65,36 @@ Load and snapshot operations are serialized. A snapshot sent after a load waits 
 | Type | Payload | Meaning |
 |---|---|---|
 | `editor:ready` | none | The scene and engine initialized. |
-| `editor:error` | `error` | Initialization failed. |
+| `editor:error` | `stage`, `error`, `revision` | A startup stage failed. |
 | `editor:changed` | none | The experiment changed and the host may request a snapshot. |
+| `editor:progress` | `stage`, `state`, `revision`, optional `error` | Structured startup/resource status. It is emitted during bootstrap and replayed when the host sends `portal:init`. |
 | `editor:back` | none | The user selected the editor's back action. |
 | `editor:response` | `id`, `result` or `error` | Response to `editor:load` or `editor:snapshot`. |
 | `api:request` | `id`, `path`, `body` | The embedded editor asks the host to proxy a community API request. |
+
+`editor:progress` uses this restricted shape:
+
+```ts
+type EditorProgressStage =
+  | 'bootstrap' | 'catalog' | 'scene' | 'component'
+  | 'engine-js' | 'wasm' | 'editor-ready'
+type EditorProgressState = 'loading' | 'ready' | 'failed'
+type EditorProgressError = {
+  category: 'network' | 'http' | 'mime' | 'parse' | 'runtime' | 'unknown'
+  status?: number
+}
+type EditorProgress = {
+  channel: 'plweb2:phy-engine-web:v1'
+  type: 'editor:progress'
+  stage: EditorProgressStage
+  state: EditorProgressState
+  revision: number
+  error?: EditorProgressError
+  replay?: boolean
+}
+```
+
+Failed startup stages also send `editor:error` with `{ stage, error, revision }` for hosts that already consume the initialization failure signal. A late `portal:init` replays the current `editor:progress`; failed states also replay `editor:error`, and a ready `editor-ready` state replays `editor:ready`. Error payloads contain only the restricted category and an HTTP status when one is available. They never contain the original exception, URL, query string, save document, or credentials. `component` failures use `editor:progress` so a later model asset failure does not masquerade as a new editor bootstrap failure.
 
 Example response to `api:request`:
 
@@ -96,4 +121,4 @@ The bridge behavior is covered by:
 node --test tools/embed_bridge.test.mjs
 ```
 
-The test covers source/origin validation, queued loads and snapshots, rejected load recovery, snapshot without thumbnail rendering, BFCache teardown, and embedded autosave behavior. The host portal shell lives in the separate `plweb2` repository.
+The test covers source/origin validation, queued loads and snapshots, rejected load recovery, startup progress replay, restricted failure payloads, snapshot without thumbnail rendering, BFCache teardown, and embedded autosave behavior. The host portal shell lives in the separate `plweb2` repository.
