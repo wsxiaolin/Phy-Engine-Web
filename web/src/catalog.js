@@ -106,9 +106,9 @@ export function pinsOf(modelId) {
 
 // Wire colours mirror Unity DialogWires.WireColors.
 export const WIRE_COLORS = [
-  { name: "黑色导线", hex: 0x2b2b2b },
-  { name: "蓝色导线", hex: 0x2f7de1 },
-  { name: "红色导线", hex: 0xe0574a },
-  { name: "绿色导线", hex: 0x3fae5a },
-  { name: "黄色导线", hex: 0xe9c33a },
+  { name: "黑色导线", hex: 0x202020 },
+  { name: "蓝色导线", hex: 0x007da2 },
+  { name: "黄色导线", hex: 0xb49b00 },
+  { name: "红色导线", hex: 0xc91f1b },
+  { name: "绿色导线", hex: 0x008879 },
 ];

@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
-import { chromium } from "playwright";
+import { createRequire } from "node:module";
+const require = createRequire(new URL("../web/package.json", import.meta.url));
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
 
 const url = process.env.UI_URL || "http://localhost:12000";
 const output = process.env.UI_SCREENSHOTS || "/tmp/phy-ui-verification";
 await mkdir(output, { recursive: true });
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM_PATH,
-  args: ["--no-sandbox", "--use-gl=swiftshader", "--enable-webgl", "--enable-unsafe-swiftshader"],
+  args: ["--no-sandbox", "--enable-unsafe-swiftshader"],
 });
 const errors = [];
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
@@ -15,6 +17,9 @@ page.on("pageerror", (error) => errors.push(error.message));
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1, `${actual} != ${expected}`);
 const visible = (selector) => page.locator(selector).isVisible();
 const screenshot = (name) => page.screenshot({ path: `${output}/${name}.png` });
+const exact = (name) => ({ name, exact: true });
+const showDetails = () => page.locator("#component-summary").getByRole("button", exact("详细")).click();
+const switchButton = (action) => page.locator(`#component-actions [data-interaction="${action}"]`);
 try {
   await page.goto(url);
   await page.waitForFunction(() => document.getElementById("loading").classList.contains("hidden"), null, { timeout: 60000 });
@@ -66,16 +71,19 @@ try {
   await page.waitForFunction(() => window.__app.experiment.elements.length === 1);
   const elementId = await page.evaluate(() => window.__app.experiment.elements[0].id);
   await page.evaluate((id) => window.__app.select(id), elementId);
-  assert.equal(await visible("#component-summary"), false);
-  assert.equal(await visible("#inspector"), true);
+  assert.equal(await visible("#component-summary"), true);
+  assert.equal(await visible("#inspector"), false);
   assert.equal(await visible(".component-actions"), true);
   assert.equal(await page.locator("#palette").evaluate((el) => el.inert), false, "Placed component keeps the palette open");
-  assert.equal(await page.locator(".component-actions button").count(), 2);
+  assert.equal(await page.locator(".component-actions button").count(), 3);
   await page.locator('.component-actions button[title="固定位置"]').click();
   assert.equal(await page.evaluate((id) => window.__app.experiment.getElement(id).locked, elementId), true);
   assert.equal(await page.evaluate((id) => JSON.parse(window.__app.experiment.toPlsave().Experiment.StatusSave).Elements.find((item) => item.Identifier === id).IsLocked, elementId), true);
   await page.locator('.component-actions button[title="解锁位置"]').click();
   assert.equal(await page.evaluate((id) => window.__app.experiment.getElement(id).locked, elementId), false);
+  await page.locator("#component-summary").getByRole("button", { name: "详细" }).click();
+  assert.equal(await visible("#component-summary"), false);
+  assert.equal(await visible("#inspector"), true);
   const rotationBefore = await page.evaluate((id) => window.__app.experiment.getElement(id).rotY || 0, elementId);
   await page.locator("#inspector .insp-actions").getByRole("button", { name: "旋转", exact: true }).click();
   const rotationAfter = await page.evaluate((id) => ({
@@ -127,6 +135,7 @@ try {
   }, elementId);
   assert.ok(Math.abs(result - 0.03) < 0.001, `Expected 0.03A, received ${result}`);
   await page.click("#inspector-close");
+  assert.equal(await visible("#component-summary"), true);
   await page.evaluate(() => window.__app.simulate(false));
   assert.equal(await visible("#inspector"), false, "Simulation refresh must not reopen a closed inspector");
   assert.equal(await page.locator("body").evaluate((body) => body.classList.contains("side-open")), false);
@@ -141,6 +150,7 @@ try {
     await screenshot(`menu-${viewport.width}`);
     await page.click("#menu-close", { force: true });
     await page.evaluate((id) => window.__app.select(id), elementId);
+    await page.locator("#component-summary").getByRole("button", { name: "详细" }).click();
     await page.locator(".row.editable").filter({ hasText: "输出电压" }).click();
     const modal = await page.locator(".vdlg-card").boundingBox();
     assert.ok(modal.x >= 0 && modal.x + modal.width <= viewport.width);
@@ -164,6 +174,67 @@ try {
   await page.locator(".work-row .work-load").click();
   assert.equal(await visible("#works-panel"), false);
   console.log("PASS save-name dialog, thumbnail-backed local works and load");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const ids = await page.evaluate(async () => {
+    const app = window.__app;
+    app.reset();
+    app.resetView();
+    app.ui.setPaletteOpen(false);
+    const result = {};
+    for (const [model, x, z] of [["Simple Switch", 0, -0.08], ["SPDT Switch", 0.25, 0.05],
+      ["DPDT Switch", -0.25, 0.05], ["Push Switch", -0.16, -0.15],
+      ["Logic Input", 0.1, 0.18], ["Logic Output", -0.1, 0.18], ["Multimeter", 0.22, -0.13]]) {
+      const element = await app.addPart(model, x, z);
+      result[model] = element.id;
+    }
+    app.experiment.getElement(result.Multimeter).properties.状态 = 15;
+    app.experiment.addWire(result["Logic Input"], 0, result["Logic Output"], 0, "蓝色导线");
+    app.syncWires();
+    app.simulate(false);
+    return result;
+  });
+  const select = (name) => page.evaluate((id) => window.__app.select(id), ids[name]);
+  await select("Simple Switch");
+  await screenshot("component-summary");
+  for (const model of ["SPDT Switch", "DPDT Switch"]) {
+    await select(model);
+    await showDetails();
+    const position = page.getByRole("combobox", exact("开关位置"));
+    await position.selectOption("2");
+    assert.equal(await switchButton("right").getAttribute("aria-pressed"), "true");
+    await switchButton("left").click();
+    assert.equal(await position.inputValue(), "1");
+    await position.selectOption("0");
+    assert.equal(await switchButton("left").getAttribute("aria-pressed"), "false");
+  }
+  await select("Push Switch");
+  await showDetails();
+  await page.getByRole("combobox", exact("默认开关")).selectOption("1");
+  const currentState = page.locator('[data-property="当前状态"] .stat');
+  assert.equal(await currentState.textContent(), "闭合");
+  await switchButton("hold").focus();
+  await page.keyboard.down("Space");
+  assert.equal(await currentState.textContent(), "断开");
+  await page.keyboard.up("Space");
+  assert.equal(await currentState.textContent(), "闭合");
+  await select("Logic Input");
+  await switchButton("toggle").click();
+  const label = (id) => page.locator(`#labels [data-component-id="${id}"]`);
+  await label(ids["Logic Output"]).filter({ hasText: /^(HIGH|H)$/ }).waitFor({ state: "attached" });
+  await switchButton("toggle").click();
+  await label(ids["Logic Output"]).filter({ hasText: /^(LOW|L)$/ }).waitFor({ state: "attached" });
+  await select("Multimeter");
+  await showDetails();
+  assert.notEqual(await page.locator('[data-property="屏显读数"] .stat').textContent(), "—");
+  await label(ids.Multimeter).waitFor({ state: "attached" });
+  await page.getByRole("combobox", exact("档位")).selectOption("0");
+  await label(ids.Multimeter).waitFor({ state: "detached" });
+  assert.equal(await page.locator('[data-property="屏显读数"] .stat').textContent(), "—");
+  assert.equal(await label(ids["Simple Switch"]).count(), 0, "Ordinary components must not show floating measurements");
+  console.log("PASS live logic screens, multimeter readout and editable switch settings");
+  if (process.env.REQUIRE_WEBGL === "1") {
+    assert.equal(await page.evaluate(() => window.__app.world.renderer.getContext().isContextLost()), false, "Visual artifacts require a functioning WebGL context");
+  }
   assert.deepEqual(errors, []);
   console.log(`PASS 2560×1600, 1024×768 and portrait layouts; no page errors. Screenshots: ${output}`);
 } finally {

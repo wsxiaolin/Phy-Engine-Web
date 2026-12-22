@@ -5,8 +5,8 @@ import { WireSystem } from "./wires.js";
 import { UI, formatDisplayByte } from "./ui.js";
 import { Experiment, defaultProps } from "./state.js";
 import { initEngine, Engine } from "./engine.js";
-import { byId, isSupported, pinsOf, WIRE_COLORS } from "./catalog.js";
-import { METER_MODELS, MULTIMETER_MODES, expandMeters, meterStatistics, pinWiredOf, pointerAngle } from "./meters.js";
+import { byId, isSupported, pinsOf } from "./catalog.js";
+import { METER_MODELS, MULTIMETER_MODES, expandMeters, meterStatistics, multimeterDisplay, pinWiredOf, pointerAngle } from "./meters.js";
 import { setLoading } from "./loading.js";
 import { saveAutosave, loadAutosave, saveWork, listWorks, deleteWork } from "./storage.js";
 import { queryExperiments, getExperiment, toLocalDoc } from "./community.js";
@@ -30,6 +30,7 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 // 属性单位与数值选择范围（对应客户端属性面板与蓝色数值弹窗）
 const PROP_UNIT = {
   电压: "V", 输出电压: "V", 输入电压: "V", 电流: "A", 电流1: "A", 电流2: "A",
+  额定电压: "V", 额定功率: "W",
   电阻: "Ω", 内阻: "Ω", 电容: "F", 电感: "H", 电感1: "H", 电感2: "H",
   功率: "W", 最大功率: "W", 频率: "Hz", 额定电阻: "Ω", 耦合系数: "", 占空比: "", 开关: "", 状态: "",
 };
@@ -92,7 +93,10 @@ export class App {
     this.ui.onInspectorClose = () => {
       this.ui.hideInspector();
       const el = this.experiment.getElement(this.rails.selection);
-      if (el) this.showComponentSummary(el);
+      if (el) {
+        this.showComponentSummary(el);
+        this.ui.componentSummary.querySelector('[aria-label="详细"]')?.focus();
+      }
     };
     this.experiment = new Experiment();
     this.engine = new Engine();
@@ -104,10 +108,11 @@ export class App {
     this.pointer = new THREE.Vector2();
     this.plane = tablePlane();
     this.hover = null;
-    this.wireColor = WIRE_COLORS[0].name;
+    this.wireColor = "蓝色导线";
     this.running = true;
 
     this._selectBox3 = new THREE.Box3();
+    this._overlayPoint = new THREE.Vector3();
     this._selectBox = new THREE.Box3Helper(this._selectBox3, 0x2f7de1);
     this._selectBox.visible = false;
     this.world.scene.add(this._selectBox);
@@ -564,6 +569,7 @@ export class App {
       // 双指 = 捏合缩放（OrbitControls dolly）
       if (this._activePtrs.size >= 2) {
         this.finishComponentPointer(null, true);
+        this.cancelWire();
         this.releaseMomentary();
         this._cameraDrag = null;
         this.world.controls.enabled = true;
@@ -578,6 +584,12 @@ export class App {
       this._cameraDrag = null;
       if (this._activePtrs.size === 0) this.world.controls.enabled = true;
       this.finishComponentPointer(e);
+      const junction = this._wireJunctionPress;
+      if (junction?.pointerId === e.pointerId) {
+        this._wireJunctionPress = null;
+        this.showWireDisconnect(junction.wires);
+        return;
+      }
       // 拖动连线收尾（Unity: 按住 pin 拖线松手落 pin）：松手点命中 pin 且
       // 非起点 → 完成接线。同 pin 松手不在此处理（留待点击语义二次取消）。
       if (this.rails.pendingWire && this._activePtrs.size === 0) {
@@ -605,6 +617,7 @@ export class App {
     window.addEventListener("blur", () => {
       this.finishComponentPointer(null, true);
       this.releaseMomentary();
+      this.cancelWire();
       this._activePtrs.clear();
       this._cameraDrag = null;
       this.world.controls.enabled = true;
@@ -697,7 +710,7 @@ export class App {
         v.copy(m.position);
         g.localToWorld(v);
         v.project(this.world.camera);
-        if (v.z >= 1) continue; // behind camera
+        if (v.z < -1 || v.z >= 1) continue; // outside the camera depth range
         const sx = r.left + ((v.x + 1) / 2) * w;
         const sy = r.top + ((-v.y + 1) / 2) * h;
         const d = Math.hypot(sx - clientX, sy - clientY);
@@ -711,7 +724,7 @@ export class App {
   }
 
   // Screen-space nearest-wire test (Unity 扩大导线点选热区): the tube is
-  // only 4.5mm thick — a straight raycast misses on touch. Sample each wire
+  // only 5mm thick — a straight raycast misses on touch. Sample each wire
   // curve to screen pixels, accept the nearest within threshold.
   pickWire(clientX, clientY) {
     const r = this.canvas.getBoundingClientRect();
@@ -760,7 +773,16 @@ export class App {
     // Terminals take priority over body selection, including the first click.
     const pinHit = this.pickPin(e.clientX, e.clientY);
     if (pinHit) {
-      this.handlePin(pinHit.group, pinHit.pin.userData.pinIndex);
+      const pinIndex = pinHit.pin.userData.pinIndex;
+      const wires = this.rails.pendingWire ? [] : this.wiresAtPin(pinHit.group.userData.elementId, pinIndex);
+      if (wires.length) {
+        // A stationary tap opens disconnect controls; a drag can add a branch
+        // directly from the same already-connected terminal.
+        this._wireJunctionPress = { ...pinHit, pinIndex, wires, pointerId: e.pointerId, px: e.clientX, py: e.clientY };
+        this.canvas.setPointerCapture(e.pointerId);
+      } else {
+        this.handlePin(pinHit.group, pinIndex);
+      }
       return true;
     }
 
@@ -822,6 +844,12 @@ export class App {
         this.panCamera(dx, dy);
       }
       return;
+    }
+    const junction = this._wireJunctionPress;
+    if (junction?.pointerId === e.pointerId) {
+      if (!movedPastTap(junction, e)) return;
+      this._wireJunctionPress = null;
+      this.beginWire(junction.group, junction.pinIndex);
     }
     if (this._momentary) return;
     if (this.rails.dragging) {
@@ -975,6 +1003,13 @@ export class App {
   async instantiate(el, preparedGroup) {
     const group = preparedGroup || await createComponent(el.modelId);
     group.userData.elementId = el.id;
+    if (["Logic Input", "Logic Output"].includes(el.modelId)) {
+      const object = group.getObjectByName("LED屏幕");
+      if (object?.isMesh) {
+        object.geometry.computeBoundingBox();
+        group.userData.logicScreen = { object, center: object.geometry.boundingBox.getCenter(new THREE.Vector3()) };
+      }
+    }
     group.position.set(el.position.x, el.position.y, el.position.z);
     group.rotation.y = el.rotY || 0;
     this.world.scene.add(group);
@@ -1309,9 +1344,7 @@ export class App {
     if (!g || !el) return;
     this.ui.hideInspector();
     this._fitSelectBox(g);
-    this._selectBox.visible = true;
     this.showComponentSummary(el);
-    this.showInspector(el);
   }
 
   // ---- wire selection (Unity: 点导线选中，Delete 删除) --------------------
@@ -1343,20 +1376,17 @@ export class App {
     return true;
   }
 
-  // Refresh whichever component view is currently open after its state changes.
-  refreshInteractionView(el, action) {
+  // Update in place: rebuilding the toolbar can release a captured push button,
+  // and rebuilding the directory can steal focus or reset an open select menu.
+  refreshInteractionView(el) {
     if (this.rails.selection !== el.id) return;
-    if (this.ui.isSummaryOpen(el.id)) {
-      // Keep the captured hold button mounted until pointerup/keyup releases it.
-      if (isMomentary(el.modelId) && action === "press") return;
-      const focusedAction = document.activeElement?.dataset?.interaction;
-      this.showComponentSummary(el);
-      if (focusedAction) [...this.ui.componentActions.children].find((button) => button.dataset.interaction === focusedAction)?.focus();
-      return;
+    for (const operation of interactionActions(el)) {
+      const button = Array.from(this.ui.componentActions.children).find((item) => item.dataset.interaction === operation.action);
+      if (!button) continue;
+      button.setAttribute("aria-pressed", String(operation.active));
+      button.disabled = !!el.locked;
     }
-    if (this.rails.selection === el.id && this.ui.inspector && !this.ui.inspector.classList.contains("hidden")) {
-      this.showInspector(el);
-    }
+    this.ui.updateSwitchState(el);
   }
 
   // Model allowlist and transitions are shared with dependency-free tests.
@@ -1369,21 +1399,17 @@ export class App {
       // Press/release must reach the solver even for holds shorter than the
       // normal 120 ms edit debounce. No transient press is autosaved.
       this.simulate(false);
-      for (const button of this.ui.componentActions.children) {
-        if (button.dataset.interaction === "hold") button.setAttribute("aria-pressed", String(!!el.switchPushed));
-      }
-      this.refreshInteractionView(el, action);
     } else {
       this.scheduleSimulate();
-      this.refreshInteractionView(el, action);
     }
+    this.refreshInteractionView(el);
     return true;
   }
 
   showComponentSummary(el) {
     const group = this.elementObjects.get(el.id);
     if (!group) return;
-    this.ui.showComponentSummary(el, () => this.deleteElement(el.id));
+    this.ui.showComponentSummary(el, PROP_UNIT, () => this.deleteElement(el.id));
     if (this.ui.inspector && !this.ui.inspector.classList.contains("hidden")) this.ui.componentSummary.classList.add("hidden");
 
     // 即时操作与右侧摘要的删除、详细入口分开。
@@ -1406,6 +1432,7 @@ export class App {
       : `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 11V8a4 4 0 0 1 7-2.2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="16" r="1.2" fill="currentColor"/></svg>`;
     action(locked ? "解锁位置" : "固定位置", lockIcon, () => {
       el.locked = !el.locked;
+      if (!this.ui.inspector.classList.contains("hidden")) this.showInspector(el);
       this.showComponentSummary(el);
       this.ui.toast(el.locked ? "元件位置已固定" : "元件位置已解锁");
       this.autosave();
@@ -1453,21 +1480,38 @@ export class App {
     if (!id || this.ui.componentActions.classList.contains("hidden")) return;
     const group = this.elementObjects.get(id);
     if (!group) return;
-    const projected = group.getWorldPosition(new THREE.Vector3()).project(this.world.camera);
+    const box = this._selectBox3;
+    if (box.isEmpty()) return;
+    const point = this._overlayPoint;
     const rect = this.canvas.getBoundingClientRect();
-    const x = rect.left + (projected.x + 1) * rect.width / 2;
-    const y = rect.top + (1 - projected.y) * rect.height / 2;
-    const actionWidth = this.ui.componentActions.offsetWidth || 240;
-    // 操作条跟随元件落在元件下方，保持旧版 Unity 的棕色横条位置。
-    this.ui.componentActions.style.left = `${Math.max(8, Math.min(x - actionWidth / 2, innerWidth - actionWidth - 8))}px`;
-    this.ui.componentActions.style.top = `${Math.max(8, Math.min(y + 50, innerHeight - 66))}px`;
+    const range = (axis) => [box.min[axis], box.max[axis]];
+    let minX = Infinity, maxX = -Infinity, bottom = -Infinity;
+    const [xs, ys, zs] = [range("x"), range("y"), range("z")];
+    for (const x of xs) for (const y of ys) for (const z of zs) {
+      point.set(x, y, z).project(this.world.camera);
+      minX = Math.min(minX, point.x);
+      maxX = Math.max(maxX, point.x);
+      bottom = Math.max(bottom, 1 - point.y);
+    }
+    const actions = this.ui.componentActions;
+    const actionWidth = actions.offsetWidth;
+    const inspector = this.ui.inspector;
+    const directoryOpen = !inspector.classList.contains("hidden");
+    const sceneRight = !directoryOpen ? rect.right : inspector.getBoundingClientRect().left;
+    actions.classList.toggle("inspector-docked", directoryOpen && sceneRight - rect.left < actionWidth + 16);
+    if (actions.classList.contains("inspector-docked")) return;
+    const x = rect.left + (2 + minX + maxX) * rect.width / 4;
+    const y = rect.top + bottom * rect.height / 2;
+    actions.style.left = `${Math.max(8, Math.min(x - actionWidth / 2, sceneRight - actionWidth - 8))}px`;
+    actions.style.top = `${Math.max(8, Math.min(y + 8, rect.bottom - actions.offsetHeight - 8))}px`;
   }
 
   openComponentDetails(id) {
     const el = this.experiment.getElement(id);
-    if (!el) return;
-    this.ui.componentSummary.classList.add("hidden");
+    if (!el || this.rails.selection !== id) return;
     this.showInspector(el);
+    this.updateComponentOverlays();
+    document.getElementById("inspector-close").focus();
   }
 
   showInspector(el) {
@@ -1496,7 +1540,12 @@ export class App {
       rows.push({ type: "stat", label: `输出${key}`, value: fmt(st[key] ?? 0, unit),
         onChart: () => this.ui.chart.open(el, key, unit) });
     }
-    if ("状态" in st) rows.push({ type: "stat", label: "输出状态", value: st["状态"] ? "H" : "L" });
+    if (DIGITAL_CIRCUIT_MODELS.has(el.modelId) && ("状态" in st || el.modelId === "Logic Output" || el.modelId.endsWith("Flipflop"))) {
+      rows.push({ type: "stat", label: "输出状态", value: Number(st.状态) ? "H" : "L" });
+    }
+    if (el.modelId === "Multimeter") {
+      rows.push({ type: "stat", label: "屏显读数", value: multimeterDisplay(el, st) || "—" });
+    }
     if (el.modelId === "8bit Display") {
       const display = formatDisplayByte(st);
       rows.push({ type: "stat", label: "十进制显示值", value: display.decimal });
@@ -1506,14 +1555,21 @@ export class App {
     // 电学性质：可点击编辑的参数（点击弹出数值选择对话框，对照客户端）
     const propRows = [];
     for (const [k, v] of Object.entries(el.properties)) {
-      // 开关、逻辑输入和按钮的即时操作统一在元件下方操作条中呈现；
-      // 详情页不再重复放一套容易误触的开关控件。
-      if (k === "开关" && interactionActions(el).length) {
-        propRows.push({ type: "stat", label: "当前状态", value: isDoubleThrow(el.modelId) ? String(switchState(el)) : switchState(el) ? "闭合" : "断开" });
+      if (isDoubleThrow(el.modelId) && k === "开关") {
+        propRows.push({ type: "select", label: "开关位置", value: switchState(el), disabled: !!el.locked,
+          options: [[0, "断开"], [1, "左侧接通"], [2, "右侧接通"]],
+          onChange: (value) => this.setSwitchProperty(el, k, Number(value)) });
         continue;
       }
       if (isMomentary(el.modelId) && k === "默认开关") {
-        propRows.push({ type: "stat", label: "默认状态", value: Number(v) ? "闭合" : "断开" });
+        propRows.push({ type: "select", label: k, value: v, disabled: !!el.locked,
+          options: [[0, "断开"], [1, "闭合"]],
+          onChange: (value) => this.setSwitchProperty(el, k, Number(value)) });
+        continue;
+      }
+      // 普通开关和逻辑输入的即时操作留在元件下方。
+      if (k === "开关" && interactionActions(el).length) {
+        propRows.push({ type: "stat", label: "当前状态", value: this.ui.switchStateText(el) });
         continue;
       }
       if (el.modelId === "Multimeter" && k === "状态") {
@@ -1524,6 +1580,7 @@ export class App {
           options: MULTIMETER_MODES.map((m, i) => [i, m.label]),
           onChange: (val) => {
             el.properties[k] = Number(val);
+            this.ui.updateInspectorStats(el);
             this.scheduleSimulate();
           },
         });
@@ -1563,6 +1620,16 @@ export class App {
       () => this.deleteElement(el.id),
       el.broken ? () => this.repair(el.id) : null, // Unity Button-Repair：仅烧毁时出现
     );
+  }
+
+  setSwitchProperty(el, key, value) {
+    if (el.locked) return;
+    el.properties[key] = value;
+    if (key === "默认开关") el.properties["开关"] = value;
+    this.syncPole(el);
+    this.syncLED(el);
+    this.refreshInteractionView(el);
+    this.scheduleSimulate();
   }
 
   // 数值选择对话框（对照客户端蓝色弹窗）：数值选择滑杆 / 键盘输入两种模式。
@@ -1654,24 +1721,26 @@ export class App {
 
   // ---- wiring ----------------------------------------------------------
 
+  wiresAtPin(id, pinIndex) {
+    return this.experiment.wires.filter((wire) =>
+      (wire.source === id && wire.sourcePin === pinIndex) || (wire.target === id && wire.targetPin === pinIndex));
+  }
+
+  beginWire(group, pinIndex) {
+    this.cancelWire();
+    this.rails.pendingWire = { id: group.userData.elementId, pinIndex };
+    const mesh = group.userData.pinMarkers[pinIndex];
+    mesh.visible = true;
+    highlightPin(mesh, true);
+    mesh.userData.hot = true;
+    this.ui.showWireBar();
+  }
+
   handlePin(group, pinIndex) {
     const id = group.userData.elementId;
     const pending = this.rails.pendingWire;
     if (!pending) {
-      const connected = this.experiment.wires.filter((wire) =>
-        (wire.source === id && wire.sourcePin === pinIndex) || (wire.target === id && wire.targetPin === pinIndex));
-      if (connected.length) {
-        this.showWireDisconnect(connected);
-        return;
-      }
-      this.rails.wireDeleteSelection = null;
-      this.ui.removePins.classList.add("hidden");
-      this.rails.pendingWire = { id, pinIndex };
-      const mesh = group.userData.pinMarkers[pinIndex];
-      mesh.visible = true;
-      highlightPin(mesh, true);
-      mesh.userData.hot = true;
-      this.ui.showWireBar();
+      this.beginWire(group, pinIndex);
       return;
     }
     if (pending.id === id && pending.pinIndex === pinIndex) {
@@ -1712,12 +1781,21 @@ export class App {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "wire-remove-pin";
-      button.textContent = "×";
+      button.innerHTML = '<span aria-hidden="true">×</span>';
       button.setAttribute("aria-label", "断开此导线");
       button.dataset.pin = key;
-      button.addEventListener("pointerdown", (event) => event.stopPropagation());
+      let armed = false;
+      button.addEventListener("pointerdown", (event) => {
+        event.stopPropagation();
+        armed = event.button === 0;
+      });
+      button.addEventListener("pointercancel", () => { armed = false; });
       button.addEventListener("click", (event) => {
         event.stopPropagation();
+        // Some touch browsers synthesize a click on the cross just revealed by
+        // the canvas tap. Only a new press on the cross may remove the wire.
+        if (event.detail > 0 && !armed) return;
+        armed = false;
         const selected = this.rails.wireDeleteSelection || [];
         const wire = selected.find((candidate) =>
           `${candidate.source}:${candidate.sourcePin}` === key || `${candidate.target}:${candidate.targetPin}` === key);
@@ -1762,6 +1840,7 @@ export class App {
   }
 
   cancelWire() {
+    this._wireJunctionPress = null;
     this.rails.wireDeleteSelection = null;
     this.ui.removePins.classList.add("hidden");
     this.unmarkPendingPin();
@@ -1937,6 +2016,11 @@ export class App {
         const el = byIdMap.get(e.Identifier);
         if (el) {
           el.statistics = e.Statistics || {};
+          // The engine writes Logic Output's digital result into Properties,
+          // unlike the analog readings. Do not copy solver properties wholesale.
+          if (el.modelId === "Logic Output" && Number.isFinite(e.Properties?.状态)) {
+            el.statistics.状态 = e.Properties.状态;
+          }
           // 引擎 write_back 只回填 MNA 支路电流（V源/电感），无源元件电流恒 0。
           // 电阻类按欧姆定律本地补算（Unity 端显示语义一致：I=U/R, P=U²/R）。
           // 不限 Resistor 本尊——灯泡/风扇/LED 等电阻别名元件同样回填，
@@ -2222,12 +2306,32 @@ export class App {
   }
 
   updateLabels() {
-    // 元件上方不再常驻显示安培/伏特标签。读数统一进入右侧详细目录，
-    // 保留 LED/运动元件的同步逻辑。
+    const entries = [];
     for (const el of this.experiment.elements) {
       const group = this.elementObjects.get(el.id);
-      if (group) this.syncLED(el, group);
+      if (!group) continue;
+      this.syncLED(el, group);
+      const stats = el.statistics || {};
+      const screen = group.userData.logicScreen;
+      let text, world, kind;
+      if (screen) {
+        const high = el.modelId === "Logic Input" ? switchState(el) : Number(stats.状态 ?? el.properties.状态);
+        text = high ? "HIGH" : "LOW";
+        world = screen.object.localToWorld(screen.center.clone());
+        kind = "logic-screen";
+      } else if (el.modelId === "Multimeter") {
+        // Its GLB has no separate display mesh; keep the digital readout available.
+        text = multimeterDisplay(el, stats);
+        kind = "meter-screen";
+      } else if (DIGITAL_CIRCUIT_MODELS.has(el.modelId) && ("状态" in stats || el.modelId.endsWith("Flipflop"))) {
+        text = Number(stats.状态) ? "H" : "L";
+        kind = "logic-state";
+      }
+      if (!text) continue;
+      world ??= group.localToWorld(new THREE.Vector3(0, (group.userData.size?.y || 0.05) + 0.025, 0));
+      entries.push({ id: el.id, world, text, kind });
     }
+    this.ui.updateLabels(entries, this.world.camera, this.world.renderer);
   }
 
   // 烧毁警示箭头（Unity RenderArrow + Arrow Animation 一比一）：
@@ -2289,12 +2393,12 @@ export class App {
       this.world.controls.update();
       this.applyJoystick();
       this.updateWireDeletePins();
-      this.updateComponentOverlays();
       this.updateArrows(now);
       if (this.rails.selection) {
         const g = this.elementObjects.get(this.rails.selection);
         if (g) this._fitSelectBox(g);
       }
+      this.updateComponentOverlays();
       this.world.renderer.render(this.world.scene, this.world.camera);
       this.updateMeters(dt);
       this.updateEffects(dt, now);
