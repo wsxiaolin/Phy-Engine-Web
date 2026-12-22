@@ -132,7 +132,7 @@ try {
       samePose(await pose(), moved, "Short press does not reset the camera");
       await page.mouse.move(x, y);
       await page.mouse.down();
-      await page.waitForTimeout(750);
+      await page.waitForFunction(() => document.getElementById("toast").textContent === "已恢复默认视角");
       samePose(await pose(), original, "Long press restores the default view");
       await page.mouse.up();
       const panDirection = await page.evaluate(() => {

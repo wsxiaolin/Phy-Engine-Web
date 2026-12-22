@@ -71,8 +71,10 @@ jobs:
           PID=$!
           trap 'kill "$PID" 2>/dev/null || true' EXIT
           curl --fail --silent --retry-connrefused --retry 20 "$UI_URL" > /dev/null
-          node tools/verify_wiring.mjs
-          node tools/verify_ui_layout.mjs
+          result=0
+          node tools/verify_wiring.mjs || result=1
+          node tools/verify_ui_layout.mjs || result=1
+          exit "$result"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
