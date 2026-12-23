@@ -23,8 +23,11 @@ const showDetails = () => page.locator("#component-summary").getByRole("button",
 const switchButton = (action) => page.locator(`#component-actions [data-interaction="${action}"]`);
 try {
   await page.goto(url);
-  await page.waitForFunction(() => document.getElementById("loading").classList.contains("hidden"), null, { timeout: 60000 });
-  await page.waitForFunction(() => [...document.querySelectorAll(".thumb")].slice(0, 8).every((img) => img.complete && img.naturalWidth > 0));
+  await page.waitForFunction(() => window.__app?.firstFrameMs && !document.getElementById("loading"), null, { timeout: 60000 });
+  await page.waitForFunction(() => {
+    const thumbnails = [...document.querySelectorAll(".thumb")].slice(0, 8);
+    return thumbnails.length === 8 && thumbnails.every((img) => img.complete && img.naturalWidth > 0);
+  });
   const pause = page.locator("#btn-pause");
   assert.equal(await pause.getAttribute("aria-label"), "开始仿真");
   await pause.click();
