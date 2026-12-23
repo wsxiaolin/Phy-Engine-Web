@@ -1342,9 +1342,9 @@ body.chart-open .toolcol.left {
 /* 回到 Unity 旧版的选中操作条：棕色横条位于元件下方，
    详情页仍是右侧目录，不再生成白色悬浮按钮。 */
 .component-actions {
-  min-height: 58px;
-  gap: 22px;
-  padding: 7px 14px;
+  min-height: 0;
+  gap: clamp(5px, 0.85vw, 22px);
+  padding: 2px clamp(5px, 0.65vw, 14px);
   border: 0;
   border-radius: 12px;
   background: #865013eb;
@@ -1360,17 +1360,15 @@ body.chart-open .toolcol.left {
   transition: none;
 }
 .component-actions button:hover { background: transparent; transform: none; }
-.component-actions.inspector-docked {
-  z-index: 21;
-  top: auto !important;
-  left: auto !important;
-  right: 8px;
-  bottom: 8px;
-  gap: 8px;
-}
-body.side-open #inspector { padding-bottom: 72px; }
-.component-actions button:first-child { color: #19a6ff; }
-.component-actions button:nth-child(3) { color: #07b8db; }
+.component-actions .component-action-lock { color: #19a6ff; }
+.component-actions .component-action-lock[data-locked="true"] { color: #ff7665; }
+#btn-pause:not([data-running="true"]) .pause-glyph,
+#btn-pause[data-running="true"] .play-glyph,
+.component-action-interact:not([aria-pressed="true"]) .lever-closed,
+.component-action-interact[aria-pressed="true"]:not(.component-action-battery) .lever-open,
+.component-action-battery[aria-pressed="true"] .lever-closed,
+.component-action-battery[aria-pressed="false"] .lever-open { display: none; }
+.component-action-battery[aria-pressed="false"] .lever-closed { display: inline; }
 .component-actions .component-action-interact {
   width: auto;
   min-width: 42px;

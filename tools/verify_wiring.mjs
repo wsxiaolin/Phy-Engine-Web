@@ -110,6 +110,9 @@ try {
       assert.equal((await wires(page)).length, 3, "Dragging from a connected terminal adds a branch without losing its original wire");
       assert.equal(await pending(page), null);
       assert.equal(await page.locator("#wire-remove-pins").isVisible(), false);
+      if (process.env.REQUIRE_WEBGL === "1") {
+        assert.equal(await page.evaluate(() => window.__app.world.renderer.getContext().isContextLost()), false, "Wiring screenshot requires a working WebGL context");
+      }
       await page.screenshot({ path: `${output}/wiring.png` });
       const gyro = await page.locator("#joystick").boundingBox();
       const x = gyro.x + gyro.width / 2, y = gyro.y + gyro.height / 2;

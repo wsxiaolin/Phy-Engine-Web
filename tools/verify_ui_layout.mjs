@@ -13,6 +13,7 @@ const browser = await chromium.launch({
 });
 const errors = [];
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+if (process.env.CI) page.setDefaultTimeout(90_000);
 page.on("pageerror", (error) => errors.push(error.message));
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1, `${actual} != ${expected}`);
 const visible = (selector) => page.locator(selector).isVisible();
@@ -24,6 +25,15 @@ try {
   await page.goto(url);
   await page.waitForFunction(() => document.getElementById("loading").classList.contains("hidden"), null, { timeout: 60000 });
   await page.waitForFunction(() => [...document.querySelectorAll(".thumb")].slice(0, 8).every((img) => img.complete && img.naturalWidth > 0));
+  const pause = page.locator("#btn-pause");
+  assert.equal(await pause.getAttribute("aria-label"), "开始仿真");
+  await pause.click();
+  assert.equal(await pause.getAttribute("aria-label"), "暂停仿真");
+  await pause.click();
+  assert.equal(await pause.getAttribute("aria-label"), "继续仿真");
+  assert.equal(await visible("#btn-pause .play-glyph"), true);
+  await pause.click();
+  assert.equal(await visible("#btn-pause .pause-glyph"), true);
   const names = await page.locator(".pname").allTextContents();
   assert.deepEqual(names.slice(0, 8), ["一节电池", "学生电源", "白炽灯泡", "简单开关", "单刀双掷开关", "双刀双掷开关", "滑动变阻器", "定值电阻"]);
   const add = await page.locator("#btn-add").boundingBox();
@@ -94,7 +104,7 @@ try {
   assert.ok(Math.abs(rotationAfter.mesh - rotationAfter.model) < 1e-6);
   assert.equal((await page.locator('.row[data-property="角度 Y"] .stat').textContent()).trim(), `${(rotationAfter.model * 180 / Math.PI).toFixed(1)} °`);
   assert.equal(await visible("#inspector"), true, "Rotation keeps details open");
-  assert.equal(await visible(".component-actions"), true, "Immediate controls stay available in details");
+  assert.equal(await visible(".component-actions"), false, "The brown toolbar is hidden while details are open");
   await page.locator(".stat-chart").first().click();
   assert.equal(await visible("#chart-panel"), true);
   await page.waitForFunction(() => document.getElementById("chart-line").getAttribute("d").includes("L"));
@@ -141,7 +151,22 @@ try {
   assert.equal(await page.locator("body").evaluate((body) => body.classList.contains("side-open")), false);
   console.log("PASS real WASM simulation: 3V / 100Ω = 0.03A");
 
+  const batteryAction = page.getByRole("button", exact("拔出电池"));
+  const batteryState = () => page.evaluate((id) => {
+    const app = window.__app;
+    app.simulate(false);
+    const battery = app.experiment.getElement(id);
+    return { current: Math.abs(battery.statistics.电流), voltage: battery.properties.电压,
+      wireCount: app.experiment.wires.length, cellVisible: app.elementObjects.get(id).getObjectByName("Battery").visible };
+  }, elementId);
+  await batteryAction.click();
+  assert.deepEqual(await batteryState(), { current: 0, voltage: 3, wireCount: 2, cellVisible: false });
+  await page.getByRole("button", exact("装回电池")).click();
+  const restored = await batteryState();
+  assert.ok(restored.cellVisible && Math.abs(restored.current - 0.03) < 0.001);
+
   for (const viewport of [{ width: 2560, height: 1600 }, { width: 1024, height: 768 }, { width: 390, height: 844 }]) {
+    console.log(`Checking ${viewport.width}×${viewport.height} layout`);
     await page.setViewportSize(viewport);
     await page.click("#btn-more");
     const box = await page.locator("#more-menu").boundingBox();
@@ -198,25 +223,27 @@ try {
   await screenshot("component-summary");
   for (const model of ["SPDT Switch", "DPDT Switch"]) {
     await select(model);
-    await showDetails();
-    const position = page.getByRole("combobox", exact("开关位置"));
-    await position.selectOption("2");
-    assert.equal(await switchButton("right").getAttribute("aria-pressed"), "true");
     await switchButton("left").click();
+    await showDetails();
+    assert.equal(await visible("#component-actions"), false);
+    const position = page.getByRole("combobox", exact("开关位置"));
     assert.equal(await position.inputValue(), "1");
-    await position.selectOption("0");
-    assert.equal(await switchButton("left").getAttribute("aria-pressed"), "false");
+    await position.selectOption("2");
+    await page.click("#inspector-close");
+    assert.equal(await switchButton("right").getAttribute("aria-pressed"), "true");
   }
   await select("Push Switch");
   await showDetails();
   await page.getByRole("combobox", exact("默认开关")).selectOption("1");
   const currentState = page.locator('[data-property="当前状态"] .stat');
   assert.equal(await currentState.textContent(), "闭合");
+  await page.click("#inspector-close");
+  const summaryState = page.locator('[data-summary-property="开关"]');
   await switchButton("hold").focus();
   await page.keyboard.down("Space");
-  assert.equal(await currentState.textContent(), "断开");
+  assert.equal(await summaryState.textContent(), "0");
   await page.keyboard.up("Space");
-  assert.equal(await currentState.textContent(), "闭合");
+  assert.equal(await summaryState.textContent(), "1");
   await select("Logic Input");
   await switchButton("toggle").click();
   const label = (id) => page.locator(`#labels [data-component-id="${id}"]`);

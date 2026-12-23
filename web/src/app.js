@@ -182,18 +182,16 @@ export class App {
     const pause = document.getElementById("btn-pause");
     pause.onclick = () => {
       if (!this.hasSimulated) {
-        // First press acts as "run": run a full analyze and show feedback.
-        this.hasSimulated = true;
         this.running = true;
         this.simulate(true);
-        pause.classList.add("active");
         this.ui.toast("仿真已启动 · 再按暂停");
-        return;
+      } else {
+        this.running = !this.running;
+        this.ui.toast(this.running ? "已继续" : "已暂停");
       }
-      this.running = !this.running;
-      pause.classList.toggle("active", !this.running);
-      this.ui.toast(this.running ? "已继续" : "已暂停");
+      this.syncSimulationButton();
     };
+    this.syncSimulationButton();
 
     this.speedRate = 1;
     this._clockCostMs = 0.1;
@@ -289,6 +287,16 @@ export class App {
     document.getElementById("btn-wire").onclick = () => this.ui.toggleWireBar();
 
     this.bindJoystick();
+  }
+
+  syncSimulationButton() {
+    const button = document.getElementById("btn-pause");
+    if (!button) return;
+    const running = this.hasSimulated && this.running;
+    const label = running ? "暂停仿真" : this.hasSimulated ? "继续仿真" : "开始仿真";
+    button.dataset.running = String(running);
+    button.title = label;
+    button.setAttribute("aria-label", label);
   }
 
   applyJoystick() {
@@ -1014,9 +1022,16 @@ export class App {
     group.rotation.y = el.rotY || 0;
     this.world.scene.add(group);
     this.elementObjects.set(el.id, group);
+    this.syncBattery(el, group);
     this.syncPole(el, group);
     this.syncLED(el, group);
     return group;
+  }
+
+  syncBattery(el, group = this.elementObjects.get(el.id)) {
+    if (el.modelId !== "Battery Source") return;
+    const cell = group?.getObjectByName("Battery");
+    if (cell) cell.visible = Number(el.properties.拔出) !== 1;
   }
 
   // Unity Render() writes the inner pole's local Euler angles. The outer
@@ -1430,19 +1445,19 @@ export class App {
     const lockIcon = locked
       ? `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="16" r="1.2" fill="currentColor"/></svg>`
       : `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 11V8a4 4 0 0 1 7-2.2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="16" r="1.2" fill="currentColor"/></svg>`;
-    action(locked ? "解锁位置" : "固定位置", lockIcon, () => {
+    const lock = action(locked ? "解锁位置" : "固定位置", lockIcon, () => {
       el.locked = !el.locked;
       if (!this.ui.inspector.classList.contains("hidden")) this.showInspector(el);
       this.showComponentSummary(el);
       this.ui.toast(el.locked ? "元件位置已固定" : "元件位置已解锁");
+      this.ui.componentActions.querySelector(".component-action-lock")?.focus();
       this.autosave();
-    });
+    }, "component-action-lock");
+    lock.dataset.locked = String(locked);
     action("翻转方向", `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V5h9v14ZM12 5v14h9V5Z" fill="currentColor" fill-rule="evenodd"/></svg>`, () => this.rotateBy(el.id, Math.PI));
     const interactionIcon = (kind) => {
-      if (kind === "toggle") return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19h18M6 19a1.7 1.7 0 1 0 0-3.4A1.7 1.7 0 0 0 6 19Zm4-4 10-6M16.5 19a1.7 1.7 0 1 0 0-3.4 1.7 1.7 0 0 0 0 3.4Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
       if (kind === "hold") return `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/></svg>`;
-      if (kind === "left") return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 12H6m0 0 5-5m-5 5 5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-      return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 12h12m0 0-5-5m5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+      return `<svg viewBox="0 0 24 24" aria-hidden="true"><g ${kind === "left" ? 'transform="translate(24 0) scale(-1 1)"' : ""} fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M2 17h20M6 14v3m12-3v3"/><path class="lever-open" d="m6 14 13-7"/><path class="lever-closed" d="M6 14h12"/></g></svg>`;
     };
     for (const operation of interactionActions(el)) {
       const button = action(operation.label, interactionIcon(operation.action), () => {
@@ -1453,25 +1468,27 @@ export class App {
       button.disabled = locked;
       if (operation.action === "hold") this.bindMomentaryButton(button, el.id);
     }
-    // 保留 0082e94 的电源/电表快捷操作，让旧版操作条的功能不随 UI 回归丢失。
-    if (el.modelId === "Battery Source") {
-      const ideal = Number(el.properties["内阻"] || 0) === 0;
-      action(ideal ? "切换非理想电源" : "切换理想电源", `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16v12H4zM8 8V5h8v3M12 12v4m-2-2h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>`, () => {
-        el.properties["内阻"] = ideal ? 0.5 : 0;
+    if (el.modelId === "Battery Source" || ["Simple Ammeter", "Simple Voltmeter"].includes(el.modelId)) {
+      const battery = el.modelId === "Battery Source";
+      const key = battery ? "拔出" : "理想模式";
+      const label = battery ? "拔出电池" : "启用理想电表";
+      const icon = battery ? interactionIcon("toggle") : `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3zM6 15a6 6 0 0 1 12 0M12 15l3-5" fill="none" stroke="currentColor" stroke-width="2"/></svg>`;
+      const sync = (button) => {
+        const active = Number(el.properties[key]) === 1;
+        button.setAttribute("aria-pressed", String(active));
+        button.title = battery ? (active ? "装回电池" : label) : (active ? "切换至现实电表" : label);
+        button.setAttribute("aria-label", button.title);
+      };
+      const button = action(label, icon, () => {
+        el.properties[key] = Number(el.properties[key]) === 1 ? 0 : 1;
+        this.syncBattery(el);
+        this.ui.updateSummaryValues(el);
+        sync(button);
         this.scheduleSimulate();
-        this.showComponentSummary(el);
-      });
-    } else if (["Simple Ammeter", "Simple Voltmeter"].includes(el.modelId)) {
-      const ideal = Number(el.properties["理想模式"]) === 1;
-      action(ideal ? "切换非理想电表" : "切换理想电表", `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3zM6 15a6 6 0 0 1 12 0M12 15l3-5" fill="none" stroke="currentColor" stroke-width="2"/></svg>`, () => {
-        el.properties["理想模式"] = ideal ? 0 : 1;
-        this.scheduleSimulate();
-        this.showComponentSummary(el);
-      });
+      }, `component-action-interact${battery ? " component-action-battery" : ""}`);
+      sync(button);
     }
-    // 删除和详细入口保留在右侧属性目录的头部/底部；底部操作条只放
-    // Unity 原有的锁定、旋转和开关类即时操作。
-    actions.classList.remove("hidden");
+    actions.classList.toggle("hidden", !this.ui.inspector.classList.contains("hidden"));
     this.updateComponentOverlays();
   }
 
@@ -1495,14 +1512,9 @@ export class App {
     }
     const actions = this.ui.componentActions;
     const actionWidth = actions.offsetWidth;
-    const inspector = this.ui.inspector;
-    const directoryOpen = !inspector.classList.contains("hidden");
-    const sceneRight = !directoryOpen ? rect.right : inspector.getBoundingClientRect().left;
-    actions.classList.toggle("inspector-docked", directoryOpen && sceneRight - rect.left < actionWidth + 16);
-    if (actions.classList.contains("inspector-docked")) return;
     const x = rect.left + (2 + minX + maxX) * rect.width / 4;
     const y = rect.top + bottom * rect.height / 2;
-    actions.style.left = `${Math.max(8, Math.min(x - actionWidth / 2, sceneRight - actionWidth - 8))}px`;
+    actions.style.left = `${Math.max(8, Math.min(x - actionWidth / 2, rect.right - actionWidth - 8))}px`;
     actions.style.top = `${Math.max(8, Math.min(y + 8, rect.bottom - actions.offsetHeight - 8))}px`;
   }
 
@@ -1510,7 +1522,6 @@ export class App {
     const el = this.experiment.getElement(id);
     if (!el || this.rails.selection !== id) return;
     this.showInspector(el);
-    this.updateComponentOverlays();
     document.getElementById("inspector-close").focus();
   }
 
@@ -1519,6 +1530,7 @@ export class App {
     const rows = [];
     document.getElementById("more-menu").classList.add("hidden");
     this.ui.componentSummary.classList.add("hidden");
+    this.ui.componentActions.classList.add("hidden");
     document.getElementById("speed-bar").classList.add("hidden");
     if (this.ui.chart.element?.id !== el.id) this.ui.chart.close();
     const supported = isSupported(el.modelId);
@@ -1715,7 +1727,7 @@ export class App {
     this.experiment.clear();
     this.select(null);
     this.hasSimulated = false;
-    document.getElementById("btn-pause")?.classList.remove("active");
+    this.syncSimulationButton();
     this.ui.toast("已清空");
   }
 
@@ -1889,7 +1901,10 @@ export class App {
   }
 
   simulate(verbose) {
-    this.hasSimulated = true;
+    if (!this.hasSimulated) {
+      this.hasSimulated = true;
+      this.syncSimulationButton();
+    }
     const supportedEls = this.experiment.elements.filter((e) => isSupported(e.modelId));
     const ids = new Set(supportedEls.map((e) => e.id));
     let subWires = this.experiment.wires.filter((w) => ids.has(w.source) && ids.has(w.target));
@@ -1984,6 +1999,11 @@ export class App {
       sub.elements.push(g);
       sub.wires.push({ source: "__ground__", sourcePin: 0, target: host.id, targetPin: hostPin, colorName: "黑色导线" });
     }
+    // The WASM adapter only reads voltage for Battery Source. A pulled cell
+    // acts as the original client's 100 MΩ branch without modifying the save.
+    sub.elements = sub.elements.map((el) => el.modelId === "Battery Source" && Number(el.properties.拔出) === 1
+      ? { ...el, modelId: "Resistor", properties: { 电阻: 1e8 } }
+      : el);
     const t0 = performance.now();
     try {
       this.engine.load(JSON.stringify(sub.toPlsave(undefined, { includeTransient: true })));

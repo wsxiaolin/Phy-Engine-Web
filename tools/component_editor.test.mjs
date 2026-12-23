@@ -161,13 +161,13 @@ test("summary toolbar is reserved for immediate component operations", () => {
     app.elementObjects = new Map([[el.id, { getWorldPosition: () => point }]]);
     app.canvas = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }) };
     app.world = { camera: {} };
-    app.ui = { componentSummary: new Element(document), componentActions: new Element(document), showComponentSummary() {} };
+    app.ui = { componentSummary: new Element(document), componentActions: new Element(document), inspector: new Element(document), showComponentSummary() {} };
     app.updateComponentOverlays = () => {};
     app.showComponentSummary(el);
     const expected = {
       "SPDT Switch": ["固定位置", "翻转方向", "左侧开关", "右侧开关"],
-      "Battery Source": ["固定位置", "翻转方向", "切换非理想电源"],
-      "Simple Ammeter": ["固定位置", "翻转方向", "切换理想电表"],
+      "Battery Source": ["固定位置", "翻转方向", "拔出电池"],
+      "Simple Ammeter": ["固定位置", "翻转方向", "启用理想电表"],
       "Transistor": ["固定位置", "翻转方向"],
     }[modelId];
     assert.deepEqual(app.ui.componentActions.children.map((button) => button.attributes["aria-label"]), expected);

@@ -1,7 +1,7 @@
 import { categories, itemsIn, isSupported, WIRE_COLORS } from "./catalog.js";
 import { thumbnail } from "./components.js";
 import { StatisticsChart } from "./chart.js";
-import { switchState } from "./interactions.js";
+import { isDoubleThrow, switchState } from "./interactions.js";
 import { multimeterDisplay } from "./meters.js";
 
 export function formatDisplayByte(statistics = {}) {
@@ -363,7 +363,7 @@ export class UI {
       head.appendChild(button);
     }
     this.componentSummary.appendChild(head);
-    const stats = Object.entries(element.properties).slice(0, 2);
+    const stats = Object.entries(element.properties).filter(([key]) => key !== "拔出" && !(key === "开关" && isDoubleThrow(element.modelId))).slice(0, 2);
     for (const [key, value] of stats) {
       const row = document.createElement("div");
       row.className = "summary-row";
@@ -371,7 +371,8 @@ export class UI {
       const label = document.createElement("span");
       label.textContent = key;
       const number = document.createElement("strong");
-      number.textContent = value;
+      number.dataset.summaryProperty = key;
+      number.textContent = key === "开关" ? switchState(element) : value;
       const suffix = document.createElement("i");
       suffix.textContent = unit;
       row.append(label, number, suffix);
@@ -528,7 +529,17 @@ export class UI {
     return element.modelId === "Logic Input" ? (on ? "高电平" : "低电平") : (on ? "闭合" : "断开");
   }
 
+  updateSummaryValues(element) {
+    if (this.componentSummary.dataset.id !== element.id) return;
+    for (const node of this.componentSummary.querySelectorAll("[data-summary-property]")) {
+      const key = node.dataset.summaryProperty;
+      const value = String(key === "开关" ? switchState(element) : element.properties[key]);
+      if (node.textContent !== value) node.textContent = value;
+    }
+  }
+
   updateSwitchState(element) {
+    this.updateSummaryValues(element);
     if (this.inspector.classList.contains("hidden")) return;
     const position = this.inspRows.querySelector('[data-property="开关位置"] select');
     if (position) position.value = String(switchState(element));
