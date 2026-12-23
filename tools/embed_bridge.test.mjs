@@ -411,17 +411,22 @@ test('snapshot remains available if thumbnail rendering is unavailable', async (
     world: { renderer: { render() { throw new Error('renderer should not be forced to render'); } } },
     experiment: { toPlsave: () => ({ Type: 0 }) },
   };
+  let captures = 0;
   const context = vm.createContext({
     window: { parent, addEventListener: (type, callback) => { if (type === 'message') handler = callback; } },
     location: { origin, search: '?portal=1' }, URLSearchParams, setTimeout, clearTimeout, app,
-    document: { createElement: () => ({ getContext: () => null }) },
+    document: { createElement() { captures++; throw new Error('thumbnail unavailable'); } },
   });
   vm.runInContext(`${bridgeSource}\nconnectPortal(app);`, context);
-  handler({ source: parent, origin, data: { channel, type: 'editor:snapshot', id: 'snapshot' } });
+  handler({ source: parent, origin, data: { channel, type: 'editor:snapshot', id: 'document-only', includeThumbnail: false } });
+  handler({ source: parent, origin, data: { channel, type: 'editor:snapshot', id: 'legacy' } });
   await tick();
-  assert.equal(responses[0].id, 'snapshot');
-  assert.deepEqual(responses[0].result.document, { Type: 0 });
-  assert.equal(responses[0].result.thumbnail, null);
+  assert.deepEqual(responses.map(response => response.id), ['document-only', 'legacy']);
+  for (const { result } of responses) {
+    assert.deepEqual(result.document, { Type: 0 });
+    assert.equal(result.thumbnail, null);
+  }
+  assert.equal(captures, 1);
 });
 
 test('embedded autosave preserves the standalone recovery document', async () => {

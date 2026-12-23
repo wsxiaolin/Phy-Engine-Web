@@ -202,13 +202,20 @@ export function connectPortal(app) {
           await app.loadJson(root);
           post("editor:response", { id: message.id, result: { loaded: true } });
         } else {
-          const thumb = document.createElement("canvas");
-          thumb.width = 400; thumb.height = 250;
-          const context = thumb.getContext("2d");
-          if (context) context.drawImage(app.canvas, 0, 0, thumb.width, thumb.height);
-          post("editor:response", { id: message.id, result: {
-            document: app.experiment.toPlsave(), thumbnail: context ? thumb.toDataURL("image/jpeg", 0.6) : null,
-          } });
+          const snapshot = { document: app.experiment.toPlsave(), thumbnail: null };
+          // A save-file download does not need a synchronous GPU readback.
+          if (message.includeThumbnail !== false) {
+            try {
+              const thumb = document.createElement("canvas");
+              thumb.width = 400; thumb.height = 250;
+              const context = thumb.getContext("2d");
+              if (context) {
+                context.drawImage(app.canvas, 0, 0, thumb.width, thumb.height);
+                snapshot.thumbnail = thumb.toDataURL("image/jpeg", 0.6);
+              }
+            } catch { /* The document remains exportable without a thumbnail. */ }
+          }
+          post("editor:response", { id: message.id, result: snapshot });
         }
       } catch (error) {
         post("editor:response", { id: message.id, error: error.message || String(error) });
