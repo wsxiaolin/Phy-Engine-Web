@@ -243,6 +243,11 @@ export class UI {
     bar.addEventListener("touchcancel", end, { passive: true });
   }
 
+  enablePaletteThumbnails() {
+    this._paletteThumbnailsReady = true;
+    this._loadVisibleThumbnails?.();
+  }
+
   buildPalette(onPick, onDragStart) {
     const cats = categories();
     this.tabsEl.innerHTML = "";
@@ -251,6 +256,7 @@ export class UI {
       const token = Symbol();
       this._renderToken = token;
       this.cardsEl.innerHTML = "";
+      const jobs = [];
       for (const item of itemsIn(active)) {
         const card = document.createElement("button");
         card.type = "button";
@@ -272,12 +278,24 @@ export class UI {
         // 拖拽上桌：pointerdown 记录起点，由 App 在 window 级判定拖拽意图
         if (onDragStart) card.addEventListener("pointerdown", (e) => onDragStart(item, e));
         this.cardsEl.appendChild(card);
-        thumbnail(item.ModelID)
-          .then((url) => {
+        jobs.push(async () => {
+          if (this._renderToken !== token) return;
+          try {
+            const url = await thumbnail(item.ModelID);
             if (this._renderToken === token) img.src = url;
-          })
-          .catch(() => {});
+          } catch { /* Component names remain available without thumbnails. */ }
+        });
       }
+      this._loadVisibleThumbnails = () => {
+        // Yield between GPU readbacks to keep menu input responsive in software rendering.
+        const next = async () => {
+          if (this._renderToken !== token || !jobs.length) return;
+          await jobs.shift()();
+          setTimeout(next, 0);
+        };
+        if (jobs.length) setTimeout(next, 0);
+      };
+      if (this._paletteThumbnailsReady) this._loadVisibleThumbnails();
       this.cardsEl.scrollLeft = 0;
     };
     this.tabsEl.setAttribute("role", "tablist");

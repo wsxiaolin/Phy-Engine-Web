@@ -156,6 +156,7 @@ export class App {
           if (!isPortalEmbedded()) await this.restoreAutosave();
         } catch {}
         this._onReady?.();
+        this.ui.enablePaletteThumbnails?.();
       }),
     );
   }
