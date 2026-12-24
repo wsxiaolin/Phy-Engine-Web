@@ -256,7 +256,7 @@ test("unsafe synthetic ground is reported without loading or throwing from simul
 });
 
 test("8bit models are enabled only with the checked-in adapter-verified runtime", async () => {
-  const catalog = await import(`data:text/javascript;base64,${Buffer.from(source("catalog.js")).toString("base64")}`);
+  const catalog = await import("../web/src/catalog.js");
   assert.equal(catalog.isSupported("8bit Input"), true);
   assert.equal(catalog.isSupported("8bit Display"), true);
   assert.equal(catalog.isSupported("Slide Rheostat"), true);
