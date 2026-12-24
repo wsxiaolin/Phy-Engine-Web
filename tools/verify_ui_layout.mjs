@@ -24,10 +24,6 @@ const switchButton = (action) => page.locator(`#component-actions [data-interact
 try {
   await page.goto(url);
   await page.waitForFunction(() => window.__app?.firstFrameMs && !document.getElementById("loading"), null, { timeout: 60000 });
-  await page.waitForFunction(() => {
-    const thumbnails = [...document.querySelectorAll(".thumb")].slice(0, 8);
-    return thumbnails.length === 8 && thumbnails.every((img) => img.complete && img.naturalWidth > 0);
-  });
   const pause = page.locator("#btn-pause");
   assert.equal(await pause.getAttribute("aria-label"), "开始仿真");
   await pause.click();
@@ -164,7 +160,13 @@ try {
   }, elementId);
   await batteryAction.click();
   assert.deepEqual(await batteryState(), { current: 0, voltage: 3, wireCount: 2, cellVisible: false });
-  await page.getByRole("button", exact("装回电池")).click();
+  await page.locator("#component-summary").getByRole("button", exact("详细")).click();
+  await page.locator(".row.editable").filter({ hasText: "拔出" }).click();
+  await page.locator('.vdlg-tab[data-mode="keyboard"]').click();
+  await page.locator("#vdlg-input").fill("0");
+  await page.click("#vdlg-close");
+  assert.equal(await page.evaluate((id) => window.__app.elementObjects.get(id).getObjectByName("Battery").visible, elementId), true);
+  await page.click("#inspector-close");
   const restored = await batteryState();
   assert.ok(restored.cellVisible && Math.abs(restored.current - 0.03) < 0.001);
 

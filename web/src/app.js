@@ -1658,6 +1658,7 @@ export class App {
       if (!Number.isFinite(num)) return;
       el.properties[key] = num;
       if (key === "开关") { this.syncPole(el); this.syncLED(el); }
+      if (el.modelId === "Battery Source" && key === "拔出") this.syncBattery(el);
       this.scheduleSimulate();
       this.showInspector(el);
     };
