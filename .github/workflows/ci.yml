@@ -48,10 +48,15 @@ jobs:
   circuit-browser:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        verifier: [verify_wiring, verify_ui_layout]
     env:
       UI_URL: http://127.0.0.1:12000
       UI_SCREENSHOTS: artifacts/circuit-browser
       REQUIRE_WEBGL: '1'
+      CIRCUIT_VERIFIER: ${{ matrix.verifier }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -71,13 +76,10 @@ jobs:
           PID=$!
           trap 'kill "$PID" 2>/dev/null || true' EXIT
           curl --fail --silent --retry-connrefused --retry 20 "$UI_URL" > /dev/null
-          result=0
-          node tools/verify_wiring.mjs || result=1
-          node tools/verify_ui_layout.mjs || result=1
-          exit "$result"
+          node "tools/$CIRCUIT_VERIFIER.mjs"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: circuit-browser
+          name: circuit-browser-${{ matrix.verifier }}
           path: artifacts/circuit-browser/
           retention-days: 14
