@@ -204,11 +204,13 @@ export class UI {
   }
 
   closeValueDialog() {
+    this._vdialogCfg = null;
     this.vdialog?.classList.add("hidden");
     if (this.vdlgInput) this.vdlgInput.blur();
     this.vdialog.style.paddingBottom = "";
     this.vdialog.style.alignItems = "";
     this._dialogPreviousFocus?.focus();
+    this._dialogPreviousFocus = null;
   }
 
   // 抽屉滑动手势：在 tab 栏（把手区）上下滑动 >30px 切换开合；

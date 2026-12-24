@@ -170,6 +170,15 @@ try {
   const restored = await batteryState();
   assert.ok(restored.cellVisible && Math.abs(restored.current - 0.03) < 0.001);
 
+  const documentBeforeReload = await page.evaluate(() => window.__app.experiment.toPlsave());
+  await showDetails();
+  await page.locator('.row.editable').filter({ hasText: '输出电压' }).click();
+  assert.equal(await visible('#value-dialog'), true);
+  await page.evaluate((doc) => window.__app.loadJson(doc), documentBeforeReload);
+  assert.equal(await visible('#value-dialog'), false);
+  assert.equal(await visible('#inspector'), false);
+  console.log('PASS replacing a circuit clears its previous component editor');
+
   for (const viewport of [{ width: 2560, height: 1600 }, { width: 1024, height: 768 }, { width: 390, height: 844 }]) {
     console.log(`Checking ${viewport.width}×${viewport.height} layout`);
     await page.setViewportSize(viewport);

@@ -1709,6 +1709,7 @@ export class App {
   }
 
   deleteElement(id) {
+    if (this._vdialog?.el.id === id) this.closeValueDialog();
     if (this._momentary?.id === id) this.releaseMomentary();
     const g = this.elementObjects.get(id);
     if (g) {
