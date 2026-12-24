@@ -167,8 +167,7 @@ export class WireSystem {
       const pa = pinWorld(a, wire.sourcePin);
       const pb = pinWorld(b, wire.targetPin);
       if (!pa || !pb) continue;
-      // 平面障碍：除两端元件外的所有元件 AABB；检测盒外扩 8mm（导线半径
-      // 0.0025 的 ~2 倍）使「贴边」也被判相交，配合角点外扩 4mm 保证绕行段
+      // 平面障碍：除两端元件外的所有元件 AABB；检测盒外扩 8mm使「贴边」也被判相交，配合角点外扩 4mm 保证绕行段
       // 与盒体留出净空（Unity 缩小碰撞盒+侧别惩罚的等效实现）
       const obstacles = [];
       for (const [id, g] of elementObjects) {

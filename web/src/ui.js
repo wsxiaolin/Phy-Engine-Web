@@ -1,6 +1,8 @@
 import { categories, itemsIn, isSupported, WIRE_COLORS } from "./catalog.js";
 import { thumbnail } from "./components.js";
 import { StatisticsChart } from "./chart.js";
+import { isDoubleThrow, switchState } from "./interactions.js";
+import { multimeterDisplay } from "./meters.js";
 
 export function formatDisplayByte(statistics = {}) {
   const value = Number(statistics["十进制"]) || 0;
@@ -202,11 +204,13 @@ export class UI {
   }
 
   closeValueDialog() {
+    this._vdialogCfg = null;
     this.vdialog?.classList.add("hidden");
     if (this.vdlgInput) this.vdlgInput.blur();
     this.vdialog.style.paddingBottom = "";
     this.vdialog.style.alignItems = "";
     this._dialogPreviousFocus?.focus();
+    this._dialogPreviousFocus = null;
   }
 
   // 抽屉滑动手势：在 tab 栏（把手区）上下滑动 >30px 切换开合；
@@ -241,6 +245,11 @@ export class UI {
     bar.addEventListener("touchcancel", end, { passive: true });
   }
 
+  enablePaletteThumbnails() {
+    this._paletteThumbnailsReady = true;
+    this._loadVisibleThumbnails?.();
+  }
+
   buildPalette(onPick, onDragStart) {
     const cats = categories();
     this.tabsEl.innerHTML = "";
@@ -249,6 +258,7 @@ export class UI {
       const token = Symbol();
       this._renderToken = token;
       this.cardsEl.innerHTML = "";
+      const jobs = [];
       for (const item of itemsIn(active)) {
         const card = document.createElement("button");
         card.type = "button";
@@ -270,12 +280,24 @@ export class UI {
         // 拖拽上桌：pointerdown 记录起点，由 App 在 window 级判定拖拽意图
         if (onDragStart) card.addEventListener("pointerdown", (e) => onDragStart(item, e));
         this.cardsEl.appendChild(card);
-        thumbnail(item.ModelID)
-          .then((url) => {
+        jobs.push(async () => {
+          if (this._renderToken !== token) return;
+          try {
+            const url = await thumbnail(item.ModelID);
             if (this._renderToken === token) img.src = url;
-          })
-          .catch(() => {});
+          } catch { /* Component names remain available without thumbnails. */ }
+        });
       }
+      this._loadVisibleThumbnails = () => {
+        // Yield between GPU readbacks to keep menu input responsive in software rendering.
+        const next = async () => {
+          if (this._renderToken !== token || !jobs.length) return;
+          await jobs.shift()();
+          setTimeout(next, 0);
+        };
+        if (jobs.length) setTimeout(next, 0);
+      };
+      if (this._paletteThumbnailsReady) this._loadVisibleThumbnails();
       this.cardsEl.scrollLeft = 0;
     };
     this.tabsEl.setAttribute("role", "tablist");
@@ -314,13 +336,15 @@ export class UI {
   buildWireBar(onColor, activeName) {
     this.swatches.innerHTML = "";
     for (const c of WIRE_COLORS) {
-      const s = document.createElement("div");
-      s.className = "swatch" + (c.name === activeName ? " active" : "");
+      const s = document.createElement("button");
+      s.type = "button";
+      s.className = "swatch";
+      s.setAttribute("aria-pressed", String(c.name === activeName));
+      s.textContent = c.name;
       s.style.background = "#" + c.hex.toString(16).padStart(6, "0");
       s.title = c.name;
       s.addEventListener("click", () => {
-        [...this.swatches.children].forEach((x) => x.classList.remove("active"));
-        s.classList.add("active");
+        for (const swatch of this.swatches.children) swatch.setAttribute("aria-pressed", String(swatch === s));
         onColor(c.name);
       });
       this.swatches.appendChild(s);
@@ -337,42 +361,43 @@ export class UI {
     this.wirebar.classList.add("hidden");
   }
 
-  isSummaryOpen(id) {
-    return !this.componentSummary.classList.contains("hidden") && this.componentSummary.dataset.id === id;
-  }
-
-  showComponentSummary(element, onDelete) {
+  showComponentSummary(element, units, onDelete) {
     this.componentSummary.dataset.id = element.id;
     this.componentSummary.innerHTML = "";
     const title = document.createElement("div");
     title.className = "summary-title";
     title.textContent = element.label;
-    this.componentSummary.appendChild(title);
-    const stats = Object.entries(element.properties).slice(0, 2);
+    const head = document.createElement("div");
+    head.className = "summary-head";
+    head.append(title);
+    for (const [label, icon, run] of [
+      ["详细", '<path d="M11 22H3V2h20v11M6 6h14M6 10h7M6 14h5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m13 16 5 6 5-6z" fill="currentColor"/>', () => this.onExpandSummary?.(element.id)],
+      ["删除", '<path d="M4 4h16v3H4ZM8 2h8v2H8ZM5 8h14v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2Z" fill="currentColor"/>', onDelete],
+    ]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("aria-label", label);
+      button.title = label;
+      button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>`;
+      button.onclick = run;
+      head.appendChild(button);
+    }
+    this.componentSummary.appendChild(head);
+    const stats = Object.entries(element.properties).filter(([key]) => key !== "拔出" && !(key === "开关" && isDoubleThrow(element.modelId))).slice(0, 2);
     for (const [key, value] of stats) {
       const row = document.createElement("div");
       row.className = "summary-row";
-      const unit = ({ 电压: "V", 输出电压: "V", 电流: "A", 电阻: "Ω", 内阻: "Ω" })[key] || "";
+      const unit = units[key] || "";
       const label = document.createElement("span");
       label.textContent = key;
       const number = document.createElement("strong");
-      number.textContent = value;
+      number.dataset.summaryProperty = key;
+      number.textContent = key === "开关" ? switchState(element) : value;
       const suffix = document.createElement("i");
       suffix.textContent = unit;
       row.append(label, number, suffix);
       this.componentSummary.appendChild(row);
     }
-    const footer = document.createElement("div");
-    footer.className = "summary-footer";
-    for (const [label, run] of [["删除", onDelete], ["详细", () => this.onExpandSummary?.(element.id)]]) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = label === "删除" ? "btn danger" : "btn";
-      button.textContent = label;
-      button.onclick = run;
-      footer.appendChild(button);
-    }
-    this.componentSummary.appendChild(footer);
     this.componentSummary.classList.remove("hidden");
     this.componentActions.classList.remove("hidden");
   }
@@ -475,6 +500,7 @@ export class UI {
         }
         sel.value = String(row.value);
         sel.disabled = !!row.disabled;
+        sel.setAttribute("aria-label", row.label);
         sel.addEventListener("change", () => row.onChange(sel.value));
         r.append(label, sel);
       } else {
@@ -486,7 +512,10 @@ export class UI {
       this.inspRows.appendChild(r);
     }
     const trash = document.getElementById("btn-insp-del");
-    if (trash) trash.onclick = onDelete || null;
+    if (trash) {
+      trash.hidden = !onDelete;
+      trash.onclick = onDelete || null;
+    }
     const actions = this.inspector.querySelector(".insp-actions");
     actions.innerHTML = "";
     if (onRepair) {
@@ -515,11 +544,35 @@ export class UI {
     this.syncSidePanel();
   }
 
+  switchStateText(element) {
+    const on = switchState(element) === 1;
+    return element.modelId === "Logic Input" ? (on ? "高电平" : "低电平") : (on ? "闭合" : "断开");
+  }
+
+  updateSummaryValues(element) {
+    if (this.componentSummary.dataset.id !== element.id) return;
+    for (const node of this.componentSummary.querySelectorAll("[data-summary-property]")) {
+      const key = node.dataset.summaryProperty;
+      const value = String(key === "开关" ? switchState(element) : element.properties[key]);
+      if (node.textContent !== value) node.textContent = value;
+    }
+  }
+
+  updateSwitchState(element) {
+    this.updateSummaryValues(element);
+    if (this.inspector.classList.contains("hidden")) return;
+    const position = this.inspRows.querySelector('[data-property="开关位置"] select');
+    if (position) position.value = String(switchState(element));
+    const state = this.inspRows.querySelector('[data-property="当前状态"] .stat');
+    if (state) state.textContent = this.switchStateText(element);
+  }
+
   updateInspectorStats(element) {
     if (!element || this.inspector.classList.contains("hidden")) return;
     const stats = element.statistics || {};
     const fmt = (value, unit) => `${String(Number(Number(value || 0).toFixed(2)))} ${unit}`;
-    const values = { 输出电压: fmt(stats.电压, "V"), 输出电流: fmt(stats.电流, "A"), 输出功率: fmt(stats.功率, "W"), 输出状态: stats.状态 ? "H" : "L" };
+    const values = { 输出电压: fmt(stats.电压, "V"), 输出电流: fmt(stats.电流, "A"), 输出功率: fmt(stats.功率, "W"), 输出状态: Number(stats.状态) ? "H" : "L" };
+    if (element.modelId === "Multimeter") values["屏显读数"] = multimeterDisplay(element, stats) || "—";
     if (element.modelId === "8bit Display") {
       const display = formatDisplayByte(stats);
       values["十进制显示值"] = display.decimal;
@@ -573,18 +626,19 @@ export class UI {
     const w = renderer.domElement.clientWidth;
     const h = renderer.domElement.clientHeight;
     const v = new (camera.position.constructor)();
-    for (const { id, world, text } of entries) {
+    for (const { id, world, text, kind } of entries) {
       seen.add(id);
       let el = this.labels.get(id);
       if (!el) {
         el = document.createElement("div");
-        el.className = "label";
+        el.className = `label ${kind}`;
+        el.dataset.componentId = id;
         this.labelsEl.appendChild(el);
         this.labels.set(id, el);
       }
-      el.textContent = text;
+      if (el.textContent !== text) el.textContent = text;
       v.copy(world).project(camera);
-      const visible = v.z < 1;
+      const visible = v.z >= -1 && v.z <= 1;
       el.style.display = visible ? "" : "none";
       el.style.left = `${((v.x + 1) / 2) * w}px`;
       el.style.top = `${((-v.y + 1) / 2) * h}px`;

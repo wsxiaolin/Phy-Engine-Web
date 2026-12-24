@@ -161,13 +161,13 @@ test("summary toolbar is reserved for immediate component operations", () => {
     app.elementObjects = new Map([[el.id, { getWorldPosition: () => point }]]);
     app.canvas = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }) };
     app.world = { camera: {} };
-    app.ui = { componentSummary: new Element(document), componentActions: new Element(document), showComponentSummary() {} };
+    app.ui = { componentSummary: new Element(document), componentActions: new Element(document), inspector: new Element(document), showComponentSummary() {} };
     app.updateComponentOverlays = () => {};
     app.showComponentSummary(el);
     const expected = {
       "SPDT Switch": ["固定位置", "翻转方向", "左侧开关", "右侧开关"],
-      "Battery Source": ["固定位置", "翻转方向", "切换非理想电源"],
-      "Simple Ammeter": ["固定位置", "翻转方向", "切换理想电表"],
+      "Battery Source": ["固定位置", "翻转方向", "拔出电池"],
+      "Simple Ammeter": ["固定位置", "翻转方向", "启用理想电表"],
       "Transistor": ["固定位置", "翻转方向"],
     }[modelId];
     assert.deepEqual(app.ui.componentActions.children.map((button) => button.attributes["aria-label"]), expected);
@@ -264,7 +264,7 @@ test("8bit models are enabled only with the checked-in adapter-verified runtime"
 });
 
 // Interaction tests use the real App input router with only rendering stubbed.
-function interactionApp(modelId, properties = { 开关: 0 }, { inspectorOpen = false, summaryOpen = false } = {}) {
+function interactionApp(modelId, properties = { 开关: 0 }, { inspectorOpen = false } = {}) {
   const app = Object.create(App.prototype);
   const experiment = new context.Experiment();
   const el = experiment.addElement({ modelId, identifier: "switch", label: modelId, position: { x: 0, y: 0, z: 0 }, properties });
@@ -290,8 +290,7 @@ function interactionApp(modelId, properties = { 开关: 0 }, { inspectorOpen = f
   app.ui = {
     componentActions: new Element(document),
     inspector,
-    isSummaryOpen: () => summaryOpen,
-    showComponentSummary() { summaryRefreshes++; },
+    updateSwitchState() { if (inspectorOpen) inspectorRefreshes++; },
   };
   app.showInspector = () => { inspectorRefreshes++; };
   app.showComponentSummary = () => { summaryRefreshes++; };
@@ -624,10 +623,10 @@ test("interactions refresh details and preserve the summary hold control during 
     assert.equal(detail.inspectorRefreshes(), 1);
     assert.equal(detail.summaryRefreshes(), 0);
 
-    const summary = interactionApp(modelId, { 开关: 0 }, { summaryOpen: true });
+    const summary = interactionApp(modelId, { 开关: 0 });
     assert.equal(summary.app.toggleInteractive(summary.el.id), true);
     assert.equal(summary.inspectorRefreshes(), 0);
-    assert.equal(summary.summaryRefreshes(), 1);
+    assert.equal(summary.summaryRefreshes(), 0);
   }
 
   const detail = interactionApp("Push Switch", { 开关: 0, 默认开关: 0 }, { inspectorOpen: true });
@@ -636,11 +635,11 @@ test("interactions refresh details and preserve the summary hold control during 
   assert.equal(detail.inspectorRefreshes(), 2);
   assert.equal(detail.summaryRefreshes(), 0);
 
-  const summary = interactionApp("Push Switch", { 开关: 0, 默认开关: 0 }, { summaryOpen: true });
+  const summary = interactionApp("Push Switch", { 开关: 0, 默认开关: 0 });
   summary.app.toggleInteractive(summary.el.id, "press");
   assert.equal(summary.summaryRefreshes(), 0);
   summary.app.toggleInteractive(summary.el.id, "release");
-  assert.equal(summary.summaryRefreshes(), 1);
+  assert.equal(summary.summaryRefreshes(), 0);
   assert.equal(summary.inspectorRefreshes(), 0);
   assert.equal(summary.el.switchPushed, false);
 });

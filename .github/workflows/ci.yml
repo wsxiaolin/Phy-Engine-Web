@@ -44,3 +44,42 @@ jobs:
           name: circuit-editor
           path: web/dist
           retention-days: 7
+
+  circuit-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        verifier: [verify_wiring, verify_ui_layout]
+    env:
+      UI_URL: http://127.0.0.1:12000
+      UI_SCREENSHOTS: artifacts/circuit-browser
+      REQUIRE_WEBGL: '1'
+      CIRCUIT_VERIFIER: ${{ matrix.verifier }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --prefix web
+      - run: npm install --no-save --prefix web playwright@1.51.1
+      - run: npx --prefix web playwright install --with-deps chromium
+      - name: Verify circuit interactions and capture screenshots
+        run: |
+          mkdir -p "$UI_SCREENSHOTS"
+          node web/node_modules/vite/bin/vite.js web --host 127.0.0.1 --port 12000 --strictPort > "$UI_SCREENSHOTS/vite.log" 2>&1 &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true' EXIT
+          curl --fail --silent --retry-connrefused --retry 20 "$UI_URL" > /dev/null
+          node "tools/$CIRCUIT_VERIFIER.mjs"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: circuit-browser-${{ matrix.verifier }}
+          path: artifacts/circuit-browser/
+          retention-days: 14
