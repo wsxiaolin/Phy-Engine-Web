@@ -53,6 +53,18 @@ try {
     assert.deepEqual(model, { pins: expected, ink: true, sockets: expected.map(() => true) });
   }
 
+  const wrongAnchors = await page.evaluate(ids => {
+    const app = window.__app;
+    return ids.filter(id => {
+      const group = app.elementObjects.get(id);
+      const box = app._selectBox3.clone().setFromObject(group.getObjectByName('Pin_1'), true);
+      const center = group.worldToLocal(box.getCenter(group.position.clone()));
+      const anchor = group.userData.pinLocal[0];
+      return Math.hypot(center.x - anchor.x, center.z - anchor.z) > 0.001 || anchor.y <= center.y;
+    });
+  }, [parts.a, parts.b, parts.cin, parts.sum, parts.carry]);
+  assert.deepEqual(wrongAnchors, [], 'Logic input and output wires must end in the rendered sockets');
+
   async function clickPin(id, label) {
     const point = await page.evaluate(({ id, label }) => {
       const app = window.__app;
@@ -91,8 +103,28 @@ try {
   assert.deepEqual(result.ends, [4, 2, 3, 0, 1]);
   assert.deepEqual(result.rows, [[0, 0], [1, 0], [1, 0], [0, 1], [1, 0], [0, 1], [0, 1], [1, 1]]);
   await capture('wired-logic-chips');
+  const halfResult = await page.evaluate(({ full, half, a, b, sum, carry }) => {
+    const app = window.__app;
+    const chip = app.elementObjects.get(half);
+    const pin = name => chip.userData.pinNames.indexOf(name);
+    app.deleteElement(full);
+    app.experiment.addWire(a, 0, half, pin('A'), '蓝色导线');
+    app.experiment.addWire(b, 0, half, pin('B'), '蓝色导线');
+    app.experiment.addWire(half, pin('S'), sum, 0, '蓝色导线');
+    app.experiment.addWire(half, pin('C'), carry, 0, '蓝色导线');
+    app.syncWires();
+    const rows = [];
+    for (let value = 0; value < 4; value++) {
+      app.experiment.getElement(a).properties.开关 = value & 1;
+      app.experiment.getElement(b).properties.开关 = value >> 1;
+      app.simulate(false);
+      rows.push([sum, carry].map(id => app.experiment.getElement(id).statistics.状态));
+    }
+    return rows;
+  }, parts);
+  assert.deepEqual(halfResult, [[0, 0], [1, 0], [1, 0], [0, 1]]);
   assert.deepEqual(errors, []);
-  console.log('PASS logic tray order, real sockets and silkscreen, mouse wiring, saved pin indices and all eight WASM full-adder inputs');
+  console.log('PASS logic tray order, rendered sockets and silkscreen, mouse wiring, saved pin indices, and WASM full- and half-adder truth tables');
 } finally {
   await browser.close();
 }

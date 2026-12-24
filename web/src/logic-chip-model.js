@@ -40,16 +40,17 @@ function makeSilkscreen(title, pins, board) {
 
 // Enhance the existing board/package mesh. Template, placed part and thumbnail
 // all use the same sockets and silk, so the drawn terminals cannot drift.
-export function detailLogicChip(template, title, pins) {
-  const base = template.getObjectByProperty('name', 'Base_Renderer') ?? template.getObjectByName('Base Renderer');
-  const placeholder = template.getObjectByProperty('name', 'Pin_Template') ?? template.getObjectByName('Pin Template');
+export function detailLogicChip(template, title, pins = null) {
+  const base = template.getObjectByName('Base_Renderer') ?? template.getObjectByName('Base Renderer');
   if (!base?.isMesh) return;
-  if (placeholder) placeholder.removeFromParent();
   const bounds = new THREE.Box3().setFromObject(base, true);
   const size = bounds.getSize(new THREE.Vector3());
   const center = bounds.getCenter(new THREE.Vector3());
-  const silk = makeSilkscreen(title, pins, { w: size.x, d: size.z, cx: center.x, cz: center.z, top: bounds.max.y });
+  const silk = makeSilkscreen(title, pins ?? [], { w: size.x, d: size.z, cx: center.x, cz: center.z, top: bounds.max.y });
   if (silk) template.add(silk);
+  if (!pins) return;
+  const placeholder = template.getObjectByName('Pin_Template') ?? template.getObjectByName('Pin Template');
+  placeholder?.removeFromParent();
   for (const [index, pin] of pins.entries()) {
     const group = new THREE.Group();
     group.name = `Pin ${index + 1} · ${pin.name}`;
