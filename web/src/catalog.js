@@ -1,3 +1,5 @@
+import { chipBoardPins, LOGIC_TRAY_ORDER } from "./logic-chip-layout.js";
+
 // Component catalogue + chip pin conventions extracted from the Unity project.
 
 let _catalog = null;
@@ -47,8 +49,8 @@ export function categories() {
 
 export function itemsIn(category) {
   const items = catalog().filter((e) => (e.Categories || []).includes(category));
-  if (category !== "基础电路") return items;
-  const order = ["Battery Source", "Student Source", "Incandescent Lamp", "Simple Switch", "SPDT Switch", "DPDT Switch", "Slide Rheostat", "Resistor"];
+  if (category !== "基础电路" && category !== "逻辑电路") return items;
+  const order = category === "逻辑电路" ? LOGIC_TRAY_ORDER : ["Battery Source", "Student Source", "Incandescent Lamp", "Simple Switch", "SPDT Switch", "DPDT Switch", "Slide Rheostat", "Resistor"];
   const rank = (item) => { const i = order.indexOf(item.ModelID); return i < 0 ? order.length : i; };
   return items.sort((a, b) => rank(a) - rank(b));
 }
@@ -91,6 +93,8 @@ export function pinsOf(modelId) {
     return entry.pins.map((p, i) => ({ name: p.name || `Pin ${i + 1}`, position: p.position, isPositive: !!p.isPositive }));
   }
   const spec = chipSpec(modelId);
+  const detailed = chipBoardPins(modelId, spec);
+  if (detailed) return detailed;
   if (!spec) return [];
   const outN = spec.outputs.length;
   const inN = spec.inputs.length;
@@ -99,8 +103,8 @@ export function pinsOf(modelId) {
   // Unity ChipComponent.OnPoolCreating: outputs x=-0.065 / inputs x=+0.065（Unity 空间）。
   // GLB 为镜像空间（x 取反），故此处 outputs=+0.065 / inputs=-0.065，与门电路 prefab 的
   // 实测 GLB pin 方向（inputs -0.06 / outputs +0.06）一致。
-  for (let i = 0; i < outN; i++) pins.push({ name: spec.pins[spec.outputs[i]], position: [0.065, 0.02, zLerp(i, outN)], isPositive: true });
-  for (let i = 0; i < inN; i++) pins.push({ name: spec.pins[spec.inputs[i]], position: [-0.065, 0.02, zLerp(i, inN)], isPositive: false });
+  for (let i = 0; i < outN; i++) pins[spec.outputs[i]] = { name: spec.pins[spec.outputs[i]], position: [0.065, 0.02, zLerp(i, outN)], isPositive: true };
+  for (let i = 0; i < inN; i++) pins[spec.inputs[i]] = { name: spec.pins[spec.inputs[i]], position: [-0.065, 0.02, zLerp(i, inN)], isPositive: false };
   return pins;
 }
 

@@ -48,6 +48,8 @@ function compileTemplate(state, loadAsync) {
   context.templateCache = new Map();
   context.loader = { loadAsync };
   context.byId = () => ({ glb: 'component.glb' });
+  context.chipSpec = () => null;
+  context.chipBoardPins = () => null;
   context.THREE = { SRGBColorSpace: 'srgb' };
   const body = componentTemplateBody.replaceAll('import.meta.env.BASE_URL', '"./"');
   return vm.runInContext(`(async function template(modelId) {${body}\n})`, context);
@@ -526,7 +528,7 @@ test('catalog loading preserves the HTTP status of a failed response', async () 
   const catalogSource = await readFile(new URL('../web/src/catalog.js', import.meta.url), 'utf8');
   const run = async (fetchImpl) => {
     const context = vm.createContext({ fetch: fetchImpl, Promise });
-    vm.runInContext(catalogSource.replace(/^export /gm, '').replaceAll('import.meta.env.BASE_URL', '"./"'), context);
+    vm.runInContext(catalogSource.replace(/^import .*;\n/gm, '').replace(/^export /gm, '').replaceAll('import.meta.env.BASE_URL', '"./"'), context);
     return context.loadCatalog();
   };
   const failed = await run(async (url) => ({ ok: false, status: url.endsWith('chips.json') ? 503 : 404, json: async () => ({}) }))

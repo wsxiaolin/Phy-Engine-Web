@@ -1,0 +1,46 @@
+name: Logic chip browser verification
+
+on:
+  pull_request:
+    paths:
+      - 'web/src/logic-chip-*.js'
+      - 'web/src/catalog.js'
+      - 'web/src/components.js'
+      - 'tools/verify_logic_chips.mjs'
+      - '.github/workflows/logic-chip-browser.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  logic-chip-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      REQUIRE_WEBGL: '1'
+      UI_URL: http://127.0.0.1:12002/
+      UI_SCREENSHOTS: artifacts/logic-chips
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --prefix web
+      - run: npm install --no-save --prefix web playwright@1.51.1
+      - run: npx --prefix web playwright install --with-deps chromium
+      - name: Verify the chip board, terminals and truth table
+        run: |
+          mkdir -p "$UI_SCREENSHOTS"
+          node web/node_modules/vite/bin/vite.js web --host 127.0.0.1 --port 12002 --strictPort > "$UI_SCREENSHOTS/vite.log" 2>&1 &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true' EXIT
+          curl --fail --silent --retry-connrefused --retry 20 "$UI_URL" >/dev/null
+          node tools/verify_logic_chips.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logic-chips
+          path: artifacts/logic-chips/

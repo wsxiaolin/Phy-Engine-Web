@@ -1,6 +1,8 @@
+import { chipBoardPins } from "./logic-chip-layout.js";
+import { detailLogicChip } from "./logic-chip-model.js";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
-import { byId, pinsOf } from "./catalog.js";
+import { byId, chipSpec, pinsOf } from "./catalog.js";
 import { getPortalStartupGeneration, notifyPortalResourceProgress } from "./embed-bridge.js";
 
 const loader = new GLTFLoader();
@@ -22,6 +24,8 @@ async function template(modelId) {
         if (o.material && o.material.map) o.material.map.colorSpace = THREE.SRGBColorSpace;
       }
     });
+    const chipPins = chipBoardPins(modelId, chipSpec(modelId));
+    if (chipPins || modelId === "Schmitt Trigger") detailLogicChip(src, entry.FriendlyName, chipPins);
     templateCache.set(modelId, src);
     notifyPortalResourceProgress("component", "ready", undefined, generation);
     return src;
@@ -94,6 +98,19 @@ export async function createComponent(modelId, { pickable = true } = {}) {
   group.add(clone);
 
   const pins = pinsOf(modelId);
+  if (byId(modelId)?.Categories?.includes("逻辑电路")) {
+    // The authored logic GLBs may mirror the positions in the catalog. Keep
+    // the saved index, but use the top of that numbered socket as the anchor.
+    for (let i = 0; i < pins.length; i++) {
+      const socket = clone.getObjectByName(`Pin_${i + 1}`);
+      if (!socket?.isMesh) continue;
+      const bounds = new THREE.Box3().setFromObject(socket, true);
+      if (bounds.isEmpty()) continue;
+      const point = bounds.getCenter(new THREE.Vector3());
+      point.y = bounds.max.y - 0.002;
+      pins[i].position = group.worldToLocal(point).toArray();
+    }
+  }
   group.userData.pinMarkers = [];
   const anchors = new THREE.Group();
   anchors.name = "pins";
@@ -197,6 +214,10 @@ function thumbRig() {
 }
 
 export async function thumbnail(modelId, w = 240, h = 160) {
+  if (modelId === "Square Source") {
+    const icon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 120"><circle cx="80" cy="58" r="46" fill="none" stroke="#154378" stroke-width="5"/><path d="M55 65V39h19v48h21V60h10" fill="none" stroke="#154378" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/></svg>`;
+    return `data:image/svg+xml,${encodeURIComponent(icon)}`;
+  }
   if (thumbCache.has(modelId)) return thumbCache.get(modelId);
   const src = await template(modelId);
   const { renderer, scene, cam } = thumbRig();
@@ -217,13 +238,15 @@ export async function thumbnail(modelId, w = 240, h = 160) {
       for (const z of [-size.z / 2, size.z / 2]) corners.push(new THREE.Vector3(x, y, z));
     }
   }
+  const logic = byId(modelId)?.Categories?.includes("逻辑电路");
+  const crop = logic ? 0.96 : 0.88;
   for (let attempt = 0; attempt < 20; attempt++) {
-    cam.position.set(dist * 0.7, dist * 0.6, dist * 0.88);
+    cam.position.set(dist * (logic ? 0.48 : 0.7), dist * (logic ? 0.76 : 0.6), dist * (logic ? -0.88 : 0.88));
     cam.lookAt(0, 0, 0);
     cam.updateMatrixWorld(true);
     const fits = corners.every((corner) => {
       const projected = corner.clone().project(cam);
-      return Math.abs(projected.x) <= 0.88 && Math.abs(projected.y) <= 0.88 && projected.z < 1;
+      return Math.abs(projected.x) <= crop && Math.abs(projected.y) <= crop && projected.z < 1;
     });
     if (fits) break;
     dist *= 1.12;
