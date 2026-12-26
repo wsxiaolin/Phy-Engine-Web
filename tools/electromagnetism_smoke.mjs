@@ -144,7 +144,7 @@ assert.match(pageSource, /Shift \+ 方向键移动取样点/, "visible keyboard 
 assert.match(appSource, /import \{ canvasKeyAction \} from "\.\/electromagnetism\/canvas-keyboard\.js";/,
   "the page uses the shared keyboard action translator");
 assert.match(appSource, /canvas\.addEventListener\("keydown"/, "focused canvas handles keyboard input");
-assert.match(appSource, /function addObjectAt\(type, position\)/, "placement goes through the bounded object creator");
+assert.match(appSource, /function addObjectAt\(type, position(?:,|\))/, "placement goes through the bounded object creator");
 assert.match(appSource, /createClientObject\(state\.nextId\+\+, type, position\)/,
   "object creation allocates a client object id through the shared creator");
 assert.match(appSource, /const action = canvasKeyAction\([\s\S]*?action\.type === "place-object"[\s\S]*?addObjectAt\(action\.objectType, state\.probe\)/,

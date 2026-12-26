@@ -1,5 +1,6 @@
 import "./electromagnet.css";
 import { initElectromagnetismEngine } from "./electromagnetism/engine.js";
+import { MAX_EXPERIMENT_BYTES, readExperiment, saveExperiment } from "./electromagnetism/experiment-file.js";
 import { canvasKeyAction } from "./electromagnetism/canvas-keyboard.js";
 import { MAX_MAGNETS, MAX_OBJECTS, MODELS, WORLD, clampPosition, directionVector } from "./electromagnetism/scene.js";
 import { CLIENT_LABELS, DEFAULT_SETTINGS, bodyVectorIndicators, buildClientRequest, compassScreenDirection, createClientObject, displayDegrees, forceOnBody, kineticEnergy, sourceMassDisplay, stepClient } from "./electromagnetism/client-scene.js";
@@ -27,8 +28,16 @@ let previousFrame;
 const texture = new Image();
 texture.src = new URL("./electromagnetism/surface.svg", import.meta.url).href;
 texture.addEventListener("load", render);
-const point = ([x, , z]) => [width / 2 + x * scale, height / 2 - z * scale];
-const world = (x, y) => [(x - width / 2) / scale, 0, (height / 2 - y) / scale];
+const camera = { x: 0, z: 0, zoom: 1 };
+const originY = () => height * (laboratory.classList.contains("has-inspector") && innerWidth / innerHeight > 2 ? .745 : .5);
+const point = ([x, , z]) => [width / 2 + (x - camera.x) * scale, originY() - (z - camera.z) * scale];
+const world = (x, y) => [camera.x + (x - width / 2) / scale, 0, camera.z + (originY() - y) / scale];
+const updateScale = () => { scale = Math.min(width / 3, height / 2) * camera.zoom; };
+function panTo(x, z) {
+  camera.x = Math.max(WORLD.minX, Math.min(WORLD.maxX, x));
+  camera.z = Math.max(WORLD.minZ, Math.min(WORLD.maxZ, z));
+}
+function resetCamera() { panTo(0, 0); camera.zoom = 1; updateScale(); }
 const selected = () => state.objects.find((object) => object.id === state.selectedId);
 const selectedUniform = () => typeof state.selectedId === "string" ? state.selectedId : null;
 const icon = (name, className = "") => `<svg class="${className}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
@@ -42,8 +51,9 @@ function say(message, error = false) {
 }
 function format(value, unit, prefixes = [[1, ""]]) {
   if (!Number.isFinite(value)) return { value: "未定义", unit };
+  if (value === 0) return { value: "0", unit };
   const [factor, prefix] = prefixes.find(([factor]) => Math.abs(value) >= factor) ?? prefixes.at(-1);
-  return { value: value === 0 ? "0" : Number((value / factor).toPrecision(3)).toString(), unit: `${prefix}${unit}` };
+  return { value: Number((value / factor).toPrecision(3)).toString(), unit: `${prefix}${unit}` };
 }
 const speedFormat = (value) => format(value, "m/s", [[1, ""], [.01, "c"], [.001, "m"]]);
 const energyFormat = (value) => format(value, "J", [[1, ""], [1e-3, "m"], [1e-6, "µ"], [1e-9, "n"], [1e-12, "p"]]);
@@ -70,16 +80,26 @@ function setTab(category, focus = false) {
   }
   if (focus) $(`#${category}-tab`).focus();
 }
-function selectObject(id) {
-  state.selectedId = id;
-  state.activeTool = "select";
-  syncTools();
-  const show = id != null;
+function setInspector(open) {
+  const show = open && state.selectedId != null;
   $("#property-panel").hidden = !show;
+  $("#selection-summary").setAttribute("aria-expanded", String(show));
+  $("#selection-summary").setAttribute("aria-label", show ? "收起所选元件属性" : "展开所选元件属性");
   laboratory.classList.toggle("has-inspector", show);
   if (show) setTray(false);
-  updateInspector();
   resize();
+}
+function selectObject(id) {
+  const keepOpen = !$("#property-panel").hidden;
+  state.selectedId = id;
+  state.activeTool = "select";
+  state.showProbe = false;
+  syncTools();
+  $("#selection-summary").hidden = id == null;
+  laboratory.classList.toggle("has-selection", id != null);
+  if (id != null) setTray(false);
+  updateInspector();
+  setInspector(keepOpen);
   fieldDirty = true;
 }
 function syncTools() { for (const button of document.querySelectorAll("[data-tool]")) button.setAttribute("aria-pressed", String(button.dataset.tool === state.activeTool)); }
@@ -88,20 +108,24 @@ async function ensureEngine() {
   if (!enginePromise) enginePromise = initElectromagnetismEngine().then((loaded) => { engine = loaded; laboratory.dataset.engine = "ready"; laboratory.dataset.engineVersion = loaded.version; fieldDirty = true; return loaded; }).catch((error) => { enginePromise = null; setPaused(true); laboratory.dataset.engine = "error"; say(`${error.message} 请通过更多菜单重新打开示例以重试。`, true); throw error; });
   return enginePromise;
 }
-function addObjectAt(type, position) {
+function addObjectAt(type, position, { select = true } = {}) {
   if (type === "uniform-electric" || type === "uniform-magnetic") {
     const key = type === "uniform-electric" ? "electricEnabled" : "magneticEnabled";
     if (settings[key]) say("一次实验中只能存在一个该种元件。");
     settings[key] = true;
-    selectObject(type); ensureEngine().catch(() => {}); return true;
+    if (select) selectObject(type);
+    fieldDirty = true;
+    ensureEngine().catch(() => {});
+    return type;
   }
   if (state.objects.length >= MAX_OBJECTS) { say(`最多放置 ${MAX_OBJECTS} 个元件。`, true); return false; }
   if (type === "magnet" && state.objects.filter((object) => object.type === "magnet").length >= MAX_MAGNETS) { say(`最多放置 ${MAX_MAGNETS} 个条形磁铁。`, true); return false; }
   const object = createClientObject(state.nextId++, type, position);
   state.objects.push(object);
-  selectObject(object.id);
+  if (select) selectObject(object.id);
+  fieldDirty = true;
   ensureEngine().catch(() => {});
-  return true;
+  return object;
 }
 function setPaused(paused) {
   state.paused = paused; state.accumulator = 0;
@@ -132,7 +156,7 @@ function updateInspector() {
     // Preserve that source display contract independently from the solver's SI mass.
     const mass = sourceMassDisplay(object.massKg);
     let properties = editRow("质量", "massKg", mass.value, mass.unit, mass.min, mass.max);
-    if (MODELS[object.type].kind === "charge" && !MODELS[object.type].test) properties += editRow("电荷强度", "chargeC", Number((object.chargeC * 1e6).toPrecision(8)), "µC", -1, 1);
+    if (MODELS[object.type].kind === "charge" && !MODELS[object.type].test) properties += editRow("电荷强度", "chargeC", Number((object.chargeC * 1e9).toPrecision(8)), "nC", -1000, 1000, 10);
     if (object.type === "magnet") properties += `${editRow("轴角", "angleDegrees", object.angleDegrees, "°", -360, 360, "any")}<p class="property-hint">N 端沿角度方向；修改角度后会重新计算磁场。</p>`;
     if (object.type === "compass") properties += editRow("指针方向", "angleDegrees", object.angleDegrees, "°", -360, 360, "any");
     html += group(MODELS[object.type].kind === "charge" ? "电荷性质" : "磁体性质", properties);
@@ -148,8 +172,13 @@ function updateInspector() {
 }
 function updateMeasurements() {
   const object = selected();
+  const current = object?.type ?? selectedUniform();
+  if (!current) return;
+  const speed = object ? speedFormat(object.locked ? 0 : Math.hypot(...object.velocity)) : null;
+  const label = speed ? `${CLIENT_LABELS[current]} ${speed.value}${speed.unit}` : CLIENT_LABELS[current];
+  if ($("#selection-label").textContent !== label) $("#selection-label").textContent = label;
   if (!object) return;
-  if ($("#speed-readout")) $("#speed-readout").innerHTML = display(speedFormat(object.locked ? 0 : Math.hypot(...object.velocity)));
+  if ($("#speed-readout")) $("#speed-readout").innerHTML = display(speed);
   if ($("#energy-readout")) $("#energy-readout").innerHTML = display(energyFormat(object.locked ? 0 : kineticEnergy(object)));
   const angleInput = $("#property-content input[data-property=\"angleDegrees\"]");
   if (angleInput && document.activeElement !== angleInput) angleInput.value = displayDegrees(object.angleDegrees);
@@ -164,19 +193,25 @@ function updateLock() {
   button.hidden = !object;
   if (!object) return;
   const [x, y] = point(object.position);
-  button.style.left = `${x}px`; button.style.top = `${y + 28 * uiScale}px`;
+  const direction = object.type === "magnet" ? directionVector(object.angleDegrees) : null;
+  const objectBottom = direction
+    ? Math.abs(direction[2]) * object.lengthM * scale / 2 + Math.abs(direction[0]) * 15 * uiScale
+    : (object.type === "compass" ? 38 : MODELS[object.type].test ? 15 : 45) * uiScale;
+  const top = Math.min(height - 96 * uiScale, y + objectBottom + 10 * uiScale);
+  button.style.left = `${Math.max(60 * uiScale, Math.min(width - 60 * uiScale, x))}px`;
+  button.style.top = `${Math.max(0, top)}px`;
   button.innerHTML = icon(object.locked ? "lock" : "unlock");
   button.setAttribute("aria-label", object.locked ? "解锁所选对象" : "锁定所选对象");
   button.setAttribute("aria-pressed", String(object.locked));
 }
 function resize() {
-  uiScale = Math.max(.42, Math.min(innerWidth / 1920, innerHeight / 1200));
+  uiScale = Math.max(.42, Math.min(innerWidth / 1920, innerHeight / 859));
   document.documentElement.style.setProperty("--s", String(uiScale));
   const bounds = scene.getBoundingClientRect();
   width = bounds.width; height = bounds.height;
   pixelRatio = Math.min(devicePixelRatio || 1, 2);
   canvas.width = Math.round(width * pixelRatio); canvas.height = Math.round(height * pixelRatio);
-  scale = Math.min(width / 3, height / 2);
+  updateScale();
   render();
 }
 function arrowAt(x, y, dx, dy, color, size = 7) {
@@ -239,13 +274,13 @@ function drawBody(object) {
     const radius = (model.test ? 15 : 42) * uiScale;
     const positive = object.chargeC > 0;
     ctx.save();
-    const gradient = ctx.createRadialGradient(x - radius * .28, y - radius * .34, 0, x, y, radius);
+    const gradient = ctx.createRadialGradient(x - radius * .12, y - radius * .15, 0, x, y, radius);
     if (positive) {
-      gradient.addColorStop(0, "#fff0dc"); gradient.addColorStop(.24, "#ff9a80"); gradient.addColorStop(.68, "#e9564b"); gradient.addColorStop(1, "#bd3b47");
+      gradient.addColorStop(0, "#fb6b5e"); gradient.addColorStop(.56, "#f34e44"); gradient.addColorStop(.86, "#fa6c60"); gradient.addColorStop(1, "#ffd1b5");
     } else {
-      gradient.addColorStop(0, "#e9ffff"); gradient.addColorStop(.24, "#75e8f1"); gradient.addColorStop(.68, "#27b9d8"); gradient.addColorStop(1, "#147e9f");
+      gradient.addColorStop(0, "#2580ed"); gradient.addColorStop(.56, "#278be5"); gradient.addColorStop(.86, "#40c9ee"); gradient.addColorStop(1, "#9af7fa");
     }
-    ctx.fillStyle = gradient; ctx.shadowBlur = (model.test ? 3 : 13) * uiScale; ctx.shadowColor = positive ? "#ff746a" : "#38dfff";
+    ctx.fillStyle = gradient; ctx.shadowBlur = (model.test ? 3 : 23) * uiScale; ctx.shadowColor = positive ? "#ff385d" : "#484bff";
     ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
     ctx.save(); ctx.clip(); if (texture.complete && texture.naturalWidth) { ctx.globalCompositeOperation = "soft-light"; ctx.globalAlpha = .42; ctx.drawImage(texture, x - radius, y - radius, radius * 2, radius * 2); } ctx.restore();
     ctx.strokeStyle = "white"; ctx.lineWidth = (model.test ? 2 : 5) * uiScale; ctx.beginPath(); ctx.moveTo(x - radius * .48, y); ctx.lineTo(x + radius * .48, y); if (positive) { ctx.moveTo(x, y - radius * .48); ctx.lineTo(x, y + radius * .48); } ctx.stroke(); ctx.restore();
@@ -253,20 +288,33 @@ function drawBody(object) {
     const direction = directionVector(object.angleDegrees);
     const length = object.lengthM * scale;
     ctx.save(); ctx.translate(x, y); ctx.rotate(Math.atan2(-direction[2], direction[0]));
-    ctx.fillStyle = "#2a6b9b"; ctx.fillRect(-length / 2, -15 * uiScale, length / 2, 30 * uiScale);
-    ctx.fillStyle = "#bc2f30"; ctx.fillRect(0, -15 * uiScale, length / 2, 30 * uiScale);
+    const half = length / 2, h = 30 * uiScale, bevel = 7 * uiScale;
+    const drawHalf = (left, color, edge) => {
+      const gradient = ctx.createLinearGradient(0, -h, 0, h);
+      gradient.addColorStop(0, edge); gradient.addColorStop(.22, color); gradient.addColorStop(.72, color); gradient.addColorStop(1, edge);
+      ctx.fillStyle = gradient; ctx.beginPath();
+      ctx.roundRect(left, -h, half, h * 2, bevel); ctx.fill();
+      ctx.strokeStyle = "rgba(255,255,255,.5)"; ctx.lineWidth = 1.5 * uiScale; ctx.stroke();
+    };
+    drawHalf(-half, "#286f9f", "#9dd7ef"); drawHalf(0, "#c83436", "#ff9d88");
+    ctx.fillStyle = "rgba(255,255,255,.22)"; ctx.fillRect(-half + 8 * uiScale, -h + 5 * uiScale, length - 16 * uiScale, 3 * uiScale);
     ctx.restore();
-    ctx.fillStyle = "white"; ctx.font = `${24 * uiScale}px Arial`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillStyle = "white"; ctx.font = `700 ${24 * uiScale}px Arial`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
     for (const [pole, label] of [[-1, "S"], [1, "N"]]) { const [px, py] = point([object.position[0] + direction[0] * object.lengthM * .42 * pole, 0, object.position[2] + direction[2] * object.lengthM * .42 * pole]); ctx.fillText(label, px, py); }
   } else {
-    ctx.save(); ctx.translate(x, y); ctx.fillStyle = "#f4f0e7"; ctx.strokeStyle = "#b4a6a6"; ctx.lineWidth = 4 * uiScale; ctx.beginPath(); ctx.arc(0, 0, 36 * uiScale, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.save(); ctx.translate(x, y);
+    const radius = 36 * uiScale;
+    const shell = ctx.createRadialGradient(-radius * .3, -radius * .35, radius * .1, 0, 0, radius);
+    shell.addColorStop(0, "#fffdf4"); shell.addColorStop(.72, "#e7dfd2"); shell.addColorStop(1, "#a99792");
+    ctx.fillStyle = shell; ctx.strokeStyle = "#7a6d70"; ctx.lineWidth = 4 * uiScale; ctx.beginPath(); ctx.arc(0, 0, radius, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = "rgba(74,58,65,.45)"; ctx.lineWidth = 2 * uiScale; ctx.beginPath(); ctx.arc(0, 0, radius * .72, 0, Math.PI * 2); ctx.stroke();
     const [dx, dy] = compassScreenDirection(object.angleDegrees);
     const drawNeedleHalf = (sign, color) => {
       const tipX = dx * sign * 30 * uiScale, tipY = dy * sign * 30 * uiScale;
       const sideX = -dy * 7 * uiScale, sideY = dx * 7 * uiScale;
       ctx.fillStyle = color; ctx.beginPath(); ctx.moveTo(tipX, tipY); ctx.lineTo(sideX, sideY); ctx.lineTo(-sideX, -sideY); ctx.closePath(); ctx.fill();
     };
-    drawNeedleHalf(1, "#d4383c"); drawNeedleHalf(-1, "#428fc7"); ctx.restore();
+    drawNeedleHalf(1, "#d4383c"); drawNeedleHalf(-1, "#428fc7"); ctx.fillStyle = "#6b5960"; ctx.beginPath(); ctx.arc(0, 0, 4 * uiScale, 0, Math.PI * 2); ctx.fill(); ctx.restore();
   }
   if (settings.showForces && object.id === state.selectedId) {
     const force = forceOnBody(lastResult, object.id, object.position);
@@ -344,21 +392,110 @@ function hitObject(x, y) {
     return Math.abs((x - cx) * dx + (y - cy) * dy) < object.lengthM * scale / 2 + 12 * uiScale && Math.abs((x - cx) * dy - (y - cy) * dx) < 23 * uiScale;
   });
 }
-let dragOrigin = null;
-canvas.addEventListener("pointerdown", (event) => {
-  closeMenus(); const rect = canvas.getBoundingClientRect(); const x = event.clientX - rect.left, y = event.clientY - rect.top;
+let gesture = null;
+let pinch = null;
+const touchPoints = new Map();
+function canvasPosition(event) {
+  const rect = canvas.getBoundingClientRect();
+  return [event.clientX - rect.left, event.clientY - rect.top];
+}
+function pickScene(x, y) {
+  if (state.activeTool !== "select") {
+    addObjectAt(state.activeTool, world(x, y));
+    return;
+  }
   const hit = hitObject(x, y);
-  if (hit) { state.draggedId = hit.id; dragOrigin = { x, y, offset: [0,0] }; selectObject(hit.id); const [px, py] = point(hit.position); dragOrigin.offset = [px - x, py - y]; hit.trail = []; canvas.setPointerCapture(event.pointerId); }
-  else if (state.activeTool !== "select") addObjectAt(state.activeTool, world(x, y));
-  else { state.probe = clampPosition(world(x, y)); if (state.selectedId != null) selectObject(null); else state.showProbe = false; }
-  canvas.focus({ preventScroll: true }); event.preventDefault();
+  state.probe = clampPosition(world(x, y));
+  const uniform = settings.electricEnabled ? "uniform-electric" : settings.magneticEnabled ? "uniform-magnetic" : null;
+  selectObject(hit?.id ?? uniform);
+}
+function touchGeometry() {
+  const [[ax, ay], [bx, by]] = touchPoints.values();
+  return { x: (ax + bx) / 2, y: (ay + by) / 2, distance: Math.hypot(bx - ax, by - ay) };
+}
+function zoomAt(zoom, x, y, anchor) {
+  camera.zoom = Math.max(.45, Math.min(4, zoom));
+  updateScale();
+  panTo(anchor[0] - (x - width / 2) / scale, anchor[2] - (originY() - y) / scale);
+}
+canvas.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0) return;
+  closeMenus();
+  const [x, y] = canvasPosition(event);
+  if (event.pointerType === "touch") {
+    if (touchPoints.size >= 2 || state.draggedId != null) return;
+    touchPoints.set(event.pointerId, [x, y]);
+    if (touchPoints.size === 2) {
+      const center = touchGeometry();
+      pinch = { distance: Math.max(1, center.distance), zoom: camera.zoom, anchor: world(center.x, center.y) };
+      gesture = null;
+      canvas.setPointerCapture(event.pointerId);
+      event.preventDefault();
+      return;
+    }
+  }
+  if (gesture || pinch) return;
+  const hit = state.activeTool === "select" ? hitObject(x, y) : null;
+  gesture = { id: event.pointerId, x, y, hit, moved: false, cameraX: camera.x, cameraZ: camera.z };
+  if (hit) {
+    const [cx, cy] = point(hit.position);
+    gesture.offset = [cx - x, cy - y];
+  }
+  canvas.setPointerCapture(event.pointerId);
+  canvas.focus({ preventScroll: true });
+  event.preventDefault();
 });
 canvas.addEventListener("pointermove", (event) => {
-  const object = state.objects.find((body) => body.id === state.draggedId); if (!object || !dragOrigin) return;
-  const rect = canvas.getBoundingClientRect(); object.position = clampPosition(world(event.clientX - rect.left + dragOrigin.offset[0], event.clientY - rect.top + dragOrigin.offset[1])); object.history = []; object.trail = []; fieldDirty = true;
+  const [x, y] = canvasPosition(event);
+  if (touchPoints.has(event.pointerId)) {
+    touchPoints.set(event.pointerId, [x, y]);
+    if (pinch) {
+      if (touchPoints.size === 2) {
+        const center = touchGeometry();
+        zoomAt(pinch.zoom * center.distance / pinch.distance, center.x, center.y, pinch.anchor);
+      }
+      return;
+    }
+  }
+  if (gesture?.id !== event.pointerId) return;
+  const dx = x - gesture.x, dy = y - gesture.y;
+  if (!gesture.moved && Math.hypot(dx, dy) < 5) return;
+  gesture.moved = true;
+  const object = gesture.hit;
+  if (!object) {
+    panTo(gesture.cameraX - dx / scale, gesture.cameraZ + dy / scale);
+    return;
+  }
+  if (!state.draggedId) {
+    if (state.selectedId !== object.id) selectObject(object.id);
+    state.draggedId = object.id;
+    object.history = []; object.trail = [];
+  }
+  object.position = clampPosition(world(x + gesture.offset[0], y + gesture.offset[1]));
+  fieldDirty = true;
 });
-function endDrag() { state.draggedId = null; dragOrigin = null; updateInspector(); }
-canvas.addEventListener("pointerup", endDrag); canvas.addEventListener("pointercancel", endDrag);
+function endGesture(event, cancelled = false) {
+  if (touchPoints.delete(event.pointerId) && pinch) {
+    if (touchPoints.size === 0) pinch = null;
+    return;
+  }
+  if (gesture?.id !== event.pointerId) return;
+  const moved = gesture.moved;
+  const dragged = state.draggedId != null;
+  gesture = null; state.draggedId = null;
+  if (!moved && !cancelled) pickScene(...canvasPosition(event));
+  else if (dragged) updateInspector();
+}
+canvas.addEventListener("pointerup", endGesture);
+canvas.addEventListener("pointercancel", (event) => endGesture(event, true));
+canvas.addEventListener("lostpointercapture", (event) => endGesture(event, true));
+canvas.addEventListener("wheel", (event) => {
+  if (gesture || pinch) return;
+  event.preventDefault();
+  const [x, y] = canvasPosition(event);
+  const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1);
+  zoomAt(camera.zoom * Math.exp(-delta * .0016), x, y, world(x, y));
+}, { passive: false });
 canvas.addEventListener("keydown", (event) => {
   if (event.target !== canvas || event.ctrlKey || event.metaKey || event.altKey) return;
   const action = canvasKeyAction({ key: event.key, shiftKey: event.shiftKey, activeTool: state.activeTool, hasSelection: Boolean(selected()) });
@@ -369,7 +506,55 @@ canvas.addEventListener("keydown", (event) => {
   else if (action.type === "move-probe") { state.probe = clampPosition([state.probe[0] + action.delta[0], 0, state.probe[2] + action.delta[1]]); state.showProbe = true; fieldDirty = true; }
   else if (action.type === "move-object") { const object = selected(); object.position = clampPosition([object.position[0] + action.delta[0], 0, object.position[2] + action.delta[1]]); object.history = []; fieldDirty = true; updateInspector(); }
 });
-for (const button of document.querySelectorAll("[data-tool]")) button.addEventListener("click", () => { const type = button.dataset.tool; if (type.startsWith("uniform-")) addObjectAt(type, [0,0,0]); else { state.activeTool = type; syncTools(); state.showProbe = true; say(`已选择${CLIENT_LABELS[type]}，点场景放置，或按 Tab 聚焦画布后用 Enter 放置。`); } });
+const tray = $("#tool-tray");
+let trayDrag = null;
+let ignoreTrayClick = false;
+tray.addEventListener("pointerdown", (event) => {
+  const card = event.target.closest("[data-tool]");
+  if (!card || trayDrag || event.button !== 0) return;
+  ignoreTrayClick = false;
+  trayDrag = { id: event.pointerId, type: card.dataset.tool, x: event.clientX, y: event.clientY, placed: null, attempted: false };
+  card.setPointerCapture(event.pointerId);
+});
+tray.addEventListener("pointermove", (event) => {
+  if (trayDrag?.id !== event.pointerId) return;
+  const { x, y, type, attempted, placed } = trayDrag;
+  if (Math.hypot(event.clientX - x, event.clientY - y) < 7 && !attempted) return;
+  ignoreTrayClick = true;
+  if (document.elementFromPoint(event.clientX, event.clientY) !== canvas) return;
+  const position = world(...canvasPosition(event));
+  if (!attempted) {
+    trayDrag.attempted = true;
+    trayDrag.placed = addObjectAt(type, position, { select: false });
+    if (trayDrag.placed?.id != null) state.draggedId = trayDrag.placed.id;
+  } else if (placed?.id != null) {
+    placed.position = clampPosition(position);
+    fieldDirty = true;
+  }
+});
+function endTrayDrag(event) {
+  if (trayDrag?.id !== event.pointerId) return;
+  const { placed } = trayDrag;
+  trayDrag = null;
+  state.draggedId = null;
+  if (placed) selectObject(placed.id ?? placed);
+}
+tray.addEventListener("pointerup", endTrayDrag);
+tray.addEventListener("pointercancel", endTrayDrag);
+tray.addEventListener("lostpointercapture", endTrayDrag);
+tray.addEventListener("click", (event) => {
+  const card = event.target.closest("[data-tool]");
+  if (!card || (event.detail > 0 && ignoreTrayClick)) return;
+  const type = card.dataset.tool;
+  if (type.startsWith("uniform-")) addObjectAt(type, [0, 0, 0]);
+  else {
+    if (state.selectedId != null) selectObject(null);
+    state.activeTool = type;
+    syncTools();
+    state.showProbe = true;
+    say(`点场景放置${CLIENT_LABELS[type]}，也可以直接把元件拖进场景。`);
+  }
+});
 for (const id of ["electrostatic", "magnetostatic"]) {
   $(`#${id}-tab`).addEventListener("click", () => setTab(id));
   $(`#${id}-tab`).addEventListener("keydown", (event) => { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) { event.preventDefault(); setTab(event.key === "Home" ? "electrostatic" : event.key === "End" ? "magnetostatic" : id === "electrostatic" ? "magnetostatic" : "electrostatic", true); } });
@@ -377,16 +562,20 @@ for (const id of ["electrostatic", "magnetostatic"]) {
 $("#pause-button").addEventListener("click", () => setPaused(!state.paused));
 $("#add-button").addEventListener("click", () => { const open = $("#tool-tray").hidden; if (open) selectObject(null); setTray(open); closeMenus(); });
 for (const [buttonId, menuId] of [["speed-button", "speed-menu"], ["menu-button", "experiment-menu"]]) $("#" + buttonId).addEventListener("click", () => { const open = $("#" + menuId).hidden; closeMenus(); $("#" + menuId).hidden = !open; $("#" + buttonId).setAttribute("aria-expanded", String(open)); });
-$("#simulation-rate").addEventListener("input", () => {
-  state.rate = Number($("#simulation-rate").value);
-  const formatted = state.rate.toFixed(2).replace(/0+$/, "").replace(/\\.$/, "");
+function setRate(rate) {
+  state.rate = rate;
+  $("#simulation-rate").value = String(rate);
+  const formatted = String(Number(rate.toFixed(2)));
   $("#speed-label").textContent = `${formatted}s/s`;
   $("#speed-button").setAttribute("aria-label", `模拟速度，当前 ${formatted} 秒每秒`);
   $("#simulation-rate-label").value = `${formatted}s/s`;
   $("#simulation-rate-label").textContent = `${formatted}s/s`;
-});
+}
+$("#simulation-rate").addEventListener("input", (event) => setRate(Number(event.currentTarget.value)));
 $("#lock-button").addEventListener("click", () => { const object = selected(); if (object) { object.locked = !object.locked; object.velocity = [0,0,0]; object.angularVelocity = 0; object.history = []; updateInspector(); } });
-$("#delete-object").addEventListener("click", deleteSelected); $("#close-inspector").addEventListener("click", () => selectObject(null));
+$("#delete-object").addEventListener("click", deleteSelected);
+$("#close-inspector").addEventListener("click", () => setInspector(false));
+$("#selection-summary").addEventListener("click", () => setInspector($("#property-panel").hidden));
 $("#property-content").addEventListener("click", (event) => { const plot = event.target.closest("[data-plot]"); if (plot) setPlot(true, plot.dataset.plot); if (event.target.closest("[data-flip-field]")) { settings.magneticDirection *= -1; fieldDirty = true; updateInspector(); } });
 $("#property-content").addEventListener("change", (event) => {
   const input = event.target.closest("[data-property]"); if (!input) return;
@@ -394,7 +583,7 @@ $("#property-content").addEventListener("change", (event) => {
   const object = selected(), property = input.dataset.property;
   if (object) {
     if (property === "massKg") object.massKg = value / Number($("#property-content").dataset.massMultiplier);
-    else if (property === "chargeC") object.chargeC = value * 1e-6;
+    else if (property === "chargeC") object.chargeC = value * 1e-9;
     else if (["x", "z"].includes(property)) object.position[property === "x" ? 0 : 2] = value;
     else if (["vx", "vz"].includes(property)) object.velocity[property === "vx" ? 0 : 2] = value;
     else object[property] = value;
@@ -417,11 +606,61 @@ $("#measure-button").addEventListener("click", () => {
   const vector = (values) => values?.map((value) => value.toExponential(3)).join(", ") ?? "引擎尚未载入";
   dialog("场与受力读数", `<p class="readout">E (V/m): (${vector(query?.electricFieldVPerM)})</p><p class="readout">B (T): (${vector(query?.magneticFieldTesla)})</p><p class="readout">F (N): (${vector(force?.forceN)})</p><p class="readout">τ (N·m): (${vector(force?.torqueNm)})</p><p>分量顺序为 X、Y、Z。选中对象处的采样已排除其自身场。</p>`);
 });
-$("#clear-scene").addEventListener("click", () => { state.objects = []; state.time = 0; settings.electricEnabled = false; settings.magneticEnabled = false; setPlot(false); selectObject(null); closeMenus(); setTray(true); fieldDirty = true; });
+$("#save-experiment").addEventListener("click", () => {
+  const href = URL.createObjectURL(new Blob([saveExperiment(state.objects, settings, state.rate)], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = "electromagnetism.emlab";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(href), 5000);
+  closeMenus();
+});
+const experimentFile = $("#experiment-file");
+$("#open-experiment").addEventListener("click", () => { closeMenus(); experimentFile.click(); });
+experimentFile.addEventListener("change", async () => {
+  const file = experimentFile.files[0];
+  experimentFile.value = "";
+  if (!file) return;
+  let restored;
+  try {
+    if (file.size > MAX_EXPERIMENT_BYTES) throw new Error("实验文件超过大小限制。");
+    restored = readExperiment(await file.text());
+  } catch (error) {
+    say(error instanceof SyntaxError ? "实验文件无法解析。" : error.message, true);
+    return;
+  }
+  setPaused(true);
+  state.objects = restored.objects;
+  state.nextId = restored.objects.length + 1;
+  state.time = 0;
+  laboratory.dataset.simulationTime = "0.00";
+  Object.assign(settings, restored.settings);
+  for (const [id, key] of [["show-lines", "showLines"], ["show-forces", "showForces"]]) $(`#${id}`).checked = settings[key];
+  setRate(restored.rate);
+  lastResult = null;
+  fieldDirty = true;
+  resetCamera(); setPlot(false); selectObject(null); setTray(true);
+  if (state.objects.length || settings.electricEnabled || settings.magneticEnabled) ensureEngine().catch(() => {});
+  say("已读取 Web 电磁实验。继续模拟前可检查元件与设置。");
+});
+$("#clear-scene").addEventListener("click", () => { state.objects = []; state.time = 0; settings.electricEnabled = false; settings.magneticEnabled = false; resetCamera(); setPlot(false); selectObject(null); closeMenus(); setTray(true); fieldDirty = true; });
 async function example() {
-  state.objects = [createClientObject(1, "negative", [-.345,0,0]), createClientObject(2, "magnet", [-.11,0,-.06]), createClientObject(3, "negative-test", [.728,0,.11])];
-  state.objects[2].velocity = [.0134, 0, 0]; state.nextId = 4; state.time = 0;
-  selectObject(3); setPlot(true, "speed"); closeMenus(); await ensureEngine(); solveFields();
+  resetCamera();
+  state.objects = [
+    createClientObject(1, "negative", [-.81, 0, .21]),
+    createClientObject(2, "positive", [.16, 0, .03]),
+    createClientObject(3, "magnet", [.03, 0, .56]),
+    createClientObject(4, "negative-test", [.012, 0, .055]),
+  ];
+  state.objects[2].angleDegrees = 180;
+  state.objects[2].lengthM = .56;
+  state.objects[3].velocity = [-.015, 0, .003];
+  state.nextId = 5; state.time = 0;
+  setPaused(true);
+  setPlot(false); selectObject(null); setTab("electrostatic"); setTray(true);
+  closeMenus(); await ensureEngine(); solveFields();
 }
 $("#example-button").addEventListener("click", () => example().catch(() => {}));
 for (const key of ["show-lines", "show-forces"]) $("#" + key).addEventListener("change", (event) => { settings[key === "show-lines" ? "showLines" : "showForces"] = event.target.checked; fieldDirty = true; });

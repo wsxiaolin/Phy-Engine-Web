@@ -9,6 +9,7 @@ on:
       - "web/src/electromagnet.js"
       - "web/src/electromagnetism/**"
       - "tools/electromagnetism_browser_acceptance.mjs"
+      - "tools/electromagnetism_experiment.test.mjs"
       - ".github/workflows/electromagnetism-browser.yml"
       - "web/package.json"
       - "web/package-lock.json"
@@ -51,6 +52,9 @@ jobs:
         run: |
           npm install --no-save --prefix web playwright@1.51.1
           npx --prefix web playwright install --with-deps chromium
+
+      - name: Check the Web electromagnetism file format
+        run: node --test tools/electromagnetism_experiment.test.mjs
 
       - name: Run EM UI acceptance and capture comparable states
         run: node tools/electromagnetism_browser_acceptance.mjs

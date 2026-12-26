@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -189,6 +189,11 @@ async function run() {
   assert.equal((await desktopPage.locator("#selected-name").textContent())?.trim(), "负电荷");
   record("place real negative source", { engine: await desktopPage.locator("#laboratory").getAttribute("data-engine-version") });
 
+  assert.equal(await desktopPage.locator("#selection-summary").isVisible(), true);
+  assert.equal(await desktopPage.locator("#property-panel").isVisible(), false);
+  await desktopPage.locator("#selection-summary").click();
+  assert.equal(await desktopPage.locator("#property-panel").isVisible(), true);
+
   // Drag the locked source as Unity's selected draggable object can be moved.
   await desktopPage.locator("#property-content summary").click();
   const sourceBefore = Number(await desktopPage.locator('#property-content input[aria-label="X 位置"]').inputValue());
@@ -213,6 +218,7 @@ async function run() {
   const magneticFieldBeforeRotation = await readProbeVector(desktopPage, 1);
   await clickWorld(desktopPage, 0, -.32);
   assert.equal((await desktopPage.locator("#selected-name").textContent())?.trim(), "条形磁铁");
+  await desktopPage.locator("#selection-summary").click();
   const magnetAngle = desktopPage.locator('#property-content input[aria-label="轴角"]');
   assert.ok(Math.abs(Number(await magnetAngle.inputValue()) - 180) < 1e-9,
     "new bar magnet starts at the Unity axis angle of 180 degrees");
@@ -243,6 +249,7 @@ async function run() {
   await desktopPage.waitForFunction(() => document.querySelector("#laboratory").dataset.selectedBody === "compass", null, { timeout: 10_000 });
   assert.equal((await desktopPage.locator("#selected-name").textContent())?.trim(), "指南针");
   assert.equal(await desktopPage.locator("#lock-button").getAttribute("aria-pressed"), "true");
+  await desktopPage.locator("#selection-summary").click();
   const compassAngle = desktopPage.locator('#property-content input[aria-label="指针方向"]');
   const initialCompassAngle = Number(await compassAngle.inputValue());
   const compassStartTime = Number(await desktopPage.locator("#laboratory").getAttribute("data-simulation-time"));
@@ -290,6 +297,7 @@ async function run() {
   assert.ok(forceComponents.some((component) => component !== 0), `stationary test charge needs a non-zero Rust force sample: ${forceReadout}`);
   assert.equal(await desktopPage.locator('#property-content input[aria-label="X 初速度"]').inputValue(), "0");
   await desktopPage.locator('#info-dialog button[aria-label="关闭说明"]').click();
+  await desktopPage.locator("#selection-summary").click();
   const stationaryForcePixels = await canvasPixels(desktopPage);
   await screenshotCanvas(desktopPage, "05a-stationary-charge-with-rust-force-arrow.png");
   const showForces = desktopPage.locator("#show-forces");
@@ -409,6 +417,80 @@ async function run() {
     engine: await desktopPage.locator("#laboratory").getAttribute("data-engine-version"),
   });
   await screenshot(desktopPage, "03-selected-test-charge-real-curve-1920x1200.png");
+
+  // The late landscape reference shows a populated palette, then an inspector opened from the summary.
+  await desktopPage.setViewportSize({ width: 1386, height: 620 });
+  await desktopPage.locator("#menu-button").click();
+  await desktopPage.locator("#example-button").click();
+  await desktopPage.waitForFunction(() => Number(document.querySelector("#laboratory").dataset.fieldLines) > 0);
+  await screenshot(desktopPage, "06-reference-tray-landscape.png");
+  await clickWorld(desktopPage, .16, .03);
+  assert.equal(await desktopPage.locator("#selection-label").textContent(), "正电荷 0m/s");
+  assert.equal(await desktopPage.locator("#tool-tray").isVisible(), false);
+  assert.equal(await desktopPage.locator("#property-panel").isVisible(), false);
+  await desktopPage.locator("#selection-summary").click();
+  assert.equal(await desktopPage.getByRole("spinbutton", { name: "电荷强度" }).inputValue(), "100");
+  await screenshot(desktopPage, "07-reference-details-landscape.png");
+  await desktopPage.locator("#selection-summary").click();
+  const empty = await canvasPoint(desktopPage, .80, .48);
+  const beforePan = await canvasPixels(desktopPage);
+  await desktopPage.mouse.move(empty.x, empty.y);
+  await desktopPage.mouse.down();
+  await desktopPage.mouse.move(empty.x + 80, empty.y + 45, { steps: 8 });
+  await desktopPage.mouse.up();
+  assert.notEqual(await canvasPixels(desktopPage), beforePan, "dragging empty space pans the scene");
+  assert.equal(await desktopPage.locator("#selection-summary").isVisible(), true, "panning preserves selection");
+  const beforeZoom = await canvasPixels(desktopPage);
+  await desktopPage.mouse.wheel(0, -180);
+  await desktopPage.waitForFunction((pixels) => document.querySelector("#field-canvas").toDataURL() !== pixels, beforeZoom);
+  await desktopPage.mouse.click(empty.x + 80, empty.y + 45);
+  assert.equal(await desktopPage.locator("#selection-summary").isVisible(), false, "clicking empty space clears selection");
+  record("landscape reference layout, pan, zoom and deselection");
+  await desktopPage.locator("#menu-button").click();
+  const [download] = await Promise.all([
+    desktopPage.waitForEvent("download"),
+    desktopPage.locator("#save-experiment").click(),
+  ]);
+  assert.equal(download.suggestedFilename(), "electromagnetism.emlab");
+  const fileBuffer = await readFile(await download.path());
+  assert.deepEqual(JSON.parse(fileBuffer).objects.map(({ type }) => type), ["negative", "positive", "magnet", "negative-test"]);
+  await desktopPage.locator("#menu-button").click();
+  await desktopPage.locator("#clear-scene").click();
+  await desktopPage.locator("#menu-button").click();
+  const [chooser] = await Promise.all([desktopPage.waitForEvent("filechooser"), desktopPage.locator("#open-experiment").click()]);
+  await chooser.setFiles({ name: "test.emlab", mimeType: "application/json", buffer: fileBuffer });
+  await desktopPage.waitForFunction(() => document.querySelector("#status").textContent.startsWith("已读取 Web 电磁实验"));
+  await clickWorld(desktopPage, .16, .03);
+  assert.equal(await desktopPage.locator("#selection-label").textContent(), "正电荷 0m/s");
+  const input = desktopPage.locator("#experiment-file");
+  await input.setInputFiles({ name: "invalid.emlab", mimeType: "application/json", buffer: Buffer.from("{}") });
+  await desktopPage.waitForFunction(() => document.querySelector("#status").textContent === "这不是支持的 Web 电磁实验文件。");
+  assert.equal(await desktopPage.locator("#selection-label").textContent(), "正电荷 0m/s", "invalid files leave the active experiment intact");
+  record("local experiment save/read round-trip and failed-import isolation");
+
+  const touchContext = await browser.newContext({ viewport: { width: 1386, height: 620 }, hasTouch: true });
+  const touchPage = await touchContext.newPage();
+  await touchPage.goto(baseUrl);
+  const card = await touchPage.locator('[data-tool="positive"]').boundingBox();
+  assert.ok(card, "positive charge card is visible");
+  await touchPage.mouse.move(card.x + card.width / 2, card.y + card.height / 2);
+  await touchPage.mouse.down();
+  await touchPage.mouse.move(530, 360, { steps: 12 });
+  await touchPage.waitForFunction(() => document.querySelector("#laboratory").dataset.engine === "ready");
+  await touchPage.mouse.move(440, 290, { steps: 7 });
+  await touchPage.mouse.up();
+  assert.equal(await touchPage.locator("#selection-label").textContent(), "正电荷 0m/s");
+  assert.equal(await touchPage.locator("#tool-tray").isVisible(), false);
+  const lockBox = await touchPage.locator("#lock-button").boundingBox();
+  assert.ok(lockBox && Math.abs(lockBox.x + lockBox.width / 2 - 440) < 4, "new charge follows the pointer after leaving the tray");
+  const cdp = await touchContext.newCDPSession(touchPage);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 500, y: 150, id: 0 }, { x: 650, y: 150, id: 1 }] });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 455, y: 150, id: 0 }, { x: 695, y: 150, id: 1 }] });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await touchPage.waitForFunction((before) => document.querySelector("#lock-button").getBoundingClientRect().x < before - 30, lockBox.x);
+  assert.equal(await touchPage.locator("#selection-summary").isVisible(), true, "pinch does not dispatch a blank click");
+  await touchContext.close();
+  record("drag directly out of the tray and pinch to zoom");
 
   assert.deepEqual(report.pageErrors, [], "browser must not raise pageerror");
   report.status = "passed";
