@@ -157,8 +157,10 @@ function updateInspector() {
     const mass = sourceMassDisplay(object.massKg);
     let properties = editRow("质量", "massKg", mass.value, mass.unit, mass.min, mass.max);
     if (MODELS[object.type].kind === "charge" && !MODELS[object.type].test) properties += editRow("电荷强度", "chargeC", Number((object.chargeC * 1e9).toPrecision(8)), "nC", -1000, 1000, 10);
-    if (object.type === "magnet") properties += `${editRow("轴角", "angleDegrees", object.angleDegrees, "°", -360, 360, "any")}<p class="property-hint">N 端沿角度方向；修改角度后会重新计算磁场。</p>`;
-    if (object.type === "compass") properties += editRow("指针方向", "angleDegrees", object.angleDegrees, "°", -360, 360, "any");
+    // Unity metadata exposes only mass for a bar magnet and no editable compass pointer.
+    // Keep the solver angle in the model for drag/rotation, but do not surface it as a
+    // default inspector field; this matches the mobile editor's metadata contract.
+    if (object.type === "magnet") properties += `<details class="property-advanced"><summary>高级：磁铁方向</summary>${editRow("轴角", "angleDegrees", object.angleDegrees, "°", -360, 360, "any")}<p class="property-hint">N 端沿角度方向；修改角度后会重新计算磁场。</p></details>`;
     html += group(MODELS[object.type].kind === "charge" ? "电荷性质" : "磁体性质", properties);
     html += `<details class="property-advanced"><summary>位置与初速度</summary><label>X / m<input data-property="x" aria-label="X 位置" type="number" step="any" value="${object.position[0].toFixed(4)}" required/></label><label>Z / m<input data-property="z" aria-label="Z 位置" type="number" step="any" value="${object.position[2].toFixed(4)}" required/></label><label>vₓ / (m/s)<input data-property="vx" aria-label="X 初速度" type="number" min="-1000" max="1000" step="any" value="${object.velocity[0]}" required/></label><label>v_z / (m/s)<input data-property="vz" aria-label="Z 初速度" type="number" min="-1000" max="1000" step="any" value="${object.velocity[2]}" required/></label></details>`;
     $("#property-content").dataset.massMultiplier = String(mass.multiplier);

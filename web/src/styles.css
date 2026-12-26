@@ -1,3 +1,4 @@
+@import "./shared/component-palette.css";
 :root {
   --blue: #3285c6;
   --accent: #0fa6f5;
@@ -1391,3 +1392,4 @@ body.chart-open .toolcol.left {
 @media (max-width: 720px) {
   #works-panel.panel { inset: 80px 12px auto auto; width: min(330px, calc(100vw - 24px)); }
 }
+
