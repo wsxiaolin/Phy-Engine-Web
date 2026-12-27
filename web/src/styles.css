@@ -698,6 +698,105 @@ body.side-open #app {
 }
 .label.meter-screen { background: #b4c7a7; color: #212d1e; border-radius: 3px; font-family: monospace; }
 
+/* 社区实验信息条（对应客户端 Region Information） */
+.experiment-info {
+  position: absolute;
+  left: calc(180 * var(--u));
+  right: calc(180 * var(--u));
+  bottom: calc(40 * var(--u));
+  z-index: 13;
+  display: flex;
+  align-items: center;
+  gap: calc(24 * var(--u));
+  min-height: calc(90 * var(--u));
+  padding: calc(12 * var(--u)) calc(28 * var(--u));
+  border-radius: calc(18 * var(--u));
+  background: #f2eee5;
+  color: #333833;
+  box-shadow: 0 10px 30px #231d1422;
+}
+.experiment-info-text {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: baseline;
+  gap: calc(18 * var(--u));
+}
+#experiment-info-title {
+  overflow: hidden;
+  font-size: calc(40 * var(--u));
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#experiment-info-author {
+  overflow: hidden;
+  color: var(--blue-dark);
+  font-size: calc(36 * var(--u));
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.experiment-info-star {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: calc(8 * var(--u));
+  color: #8b8b80;
+}
+.experiment-info-star svg {
+  width: calc(52 * var(--u));
+  height: calc(52 * var(--u));
+}
+#experiment-info-stars { font-size: calc(32 * var(--u)); }
+.experiment-info-close {
+  flex: 0 0 auto;
+  border: 0;
+  background: transparent;
+  color: #555a52;
+  font-size: calc(56 * var(--u));
+  line-height: 1;
+  cursor: pointer;
+}
+body.palette-open .experiment-info,
+body.side-open .experiment-info { display: none !important; }
+
+/* 实验简介 / AR 说明对话框 */
+.info-dialog {
+  width: min(640px, calc(100vw - 32px));
+  max-width: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+}
+.info-dialog::backdrop { background: #14100acc; }
+.info-card {
+  padding: 24px 28px;
+  border-radius: 18px;
+  background: #f7f3ea;
+  box-shadow: 0 20px 60px #00000040;
+}
+.info-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.info-head h2 { margin: 0; font-size: 22px; }
+.info-close {
+  border: 0;
+  background: transparent;
+  color: #666;
+  font-size: 30px;
+  line-height: 1;
+  cursor: pointer;
+}
+.info-meta { margin: 8px 0 16px; color: #777; font-size: 14px; }
+.info-body { max-height: 60vh; overflow: auto; font-size: 16px; line-height: 1.7; }
+.info-body p { margin: 0 0 10px; }
+.info-body p:last-child { margin-bottom: 0; }
+
+
 /* loading overlay */
 .loading {
   position: absolute;

@@ -61,10 +61,24 @@ export class UI {
     this.vdlgSliderWrap = document.getElementById("vdlg-slider-wrap");
     this.vdlgKbWrap = document.getElementById("vdlg-kb-wrap");
     this._vdialogCfg = null;
+    this.experimentInfo = document.getElementById("experiment-info");
+    this.experimentInfoTitle = document.getElementById("experiment-info-title");
+    this.experimentInfoAuthor = document.getElementById("experiment-info-author");
+    this.experimentInfoStar = document.getElementById("experiment-info-star");
+    this.experimentInfoStars = document.getElementById("experiment-info-stars");
+    this.experimentDialog = document.getElementById("experiment-dialog");
+    this.experimentDialogTitle = document.getElementById("experiment-dialog-title");
+    this.experimentDialogMeta = document.getElementById("experiment-dialog-meta");
+    this.experimentDialogBody = document.getElementById("experiment-dialog-body");
+    this.arDialog = document.getElementById("ar-dialog");
+    this.experimentMeta = null;
     this.setPaletteOpen(true);
     this.bindDrawerGesture(); // 移动端：元件抽屉上下滑动开合（Unity 平板同款）
     this.bindValueDialog();
     this.bindKeyboardAware();
+    document.getElementById("experiment-info-close")?.addEventListener("click", () => this.hideExperimentInfo());
+    document.getElementById("experiment-dialog-close")?.addEventListener("click", () => this.closeExperimentDialog());
+    document.getElementById("ar-dialog-close")?.addEventListener("click", () => this.closeArDialog());
   }
 
   bindValueDialog() {
@@ -610,6 +624,70 @@ export class UI {
     this.toastEl.classList.remove("hidden");
     clearTimeout(this._toastTimer);
     this._toastTimer = setTimeout(() => this.toastEl.classList.add("hidden"), 2600);
+  }
+
+  // 社区实验信息条：对应客户端 Region Information（标题 / by 作者 / 收藏数 / 关闭）。
+  setExperimentInfo(meta) {
+    this.experimentMeta = meta || null;
+    if (!this.experimentInfo) return;
+    const title = meta?.Subject?.trim?.() || "";
+    const author = meta?.User?.Nickname?.trim?.() || "";
+    const stars = Number(meta?.Stars) || 0;
+    if (!title && !author) {
+      this.hideExperimentInfo();
+      return;
+    }
+    this.experimentInfoTitle.textContent = title || "未命名实验";
+    this.experimentInfoAuthor.textContent = author ? `by ${author}` : "";
+    this.experimentInfoStars.textContent = stars > 0 ? String(stars) : "";
+    this.experimentInfoStar?.setAttribute("aria-label", stars > 0 ? `${stars} 人收藏` : "收藏");
+    this.experimentInfo.classList.remove("hidden");
+  }
+
+  hideExperimentInfo() {
+    this.experimentInfo?.classList.add("hidden");
+  }
+
+  openExperimentInfo() {
+    if (!this.experimentDialog) return;
+    const meta = this.experimentMeta || {};
+    const title = meta.Subject?.trim?.() || "实验简介";
+    const author = meta.User?.Nickname?.trim?.() || "";
+    const stars = Number(meta.Stars) || 0;
+    this.experimentDialogTitle.textContent = title;
+    this.experimentDialogMeta.textContent = [
+      author ? `by ${author}` : "",
+      stars > 0 ? `★ ${stars}` : "",
+      Number(meta.Comments) > 0 ? `${Number(meta.Comments)} 条讨论` : "",
+    ].filter(Boolean).join(" · ") || "社区实验";
+    this.experimentDialogBody.replaceChildren();
+    const description = meta.Description;
+    const paragraphs = Array.isArray(description) ? description : description ? [description] : [];
+    if (!paragraphs.length) {
+      const empty = document.createElement("p");
+      empty.textContent = "这个实验还没有简介。";
+      this.experimentDialogBody.appendChild(empty);
+    } else {
+      for (const text of paragraphs) {
+        const p = document.createElement("p");
+        p.textContent = String(text);
+        this.experimentDialogBody.appendChild(p);
+      }
+    }
+    if (!this.experimentDialog.open) this.experimentDialog.showModal();
+  }
+
+  closeExperimentDialog() {
+    if (this.experimentDialog?.open) this.experimentDialog.close();
+  }
+
+  openArInfo() {
+    if (!this.arDialog) return;
+    if (!this.arDialog.open) this.arDialog.showModal();
+  }
+
+  closeArDialog() {
+    if (this.arDialog?.open) this.arDialog.close();
   }
 
   setFps(fps) {

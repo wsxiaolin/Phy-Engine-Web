@@ -286,6 +286,8 @@ export class App {
       else this.ui.toast("返回");
     };
     document.getElementById("btn-wire").onclick = () => this.ui.toggleWireBar();
+    document.getElementById("btn-info").onclick = () => this.ui.openExperimentInfo();
+    document.getElementById("btn-ar").onclick = () => this.ui.openArInfo();
 
     this.bindJoystick();
   }
@@ -1251,22 +1253,69 @@ export class App {
   // ON: _Illumin≤0.75 自发光 + 光晕点光（intensity=Luminosity*2）。
   syncLED(el, group) {
     const g = group || this.elementObjects.get(el.id);
-    if (!g || !/Logic (Input|Output)/.test(el.modelId)) return;
-    const input = /Logic Input/.test(el.modelId);
-    const color = new THREE.Color(
-      ...(input ? [0.12156863, 0.49019608, 0] : [0.8, 0.13333334, 0]),
-    );
-    const on = input
-      ? Number(el.properties["开关"] ?? 0) !== 0
-      : !!((el.statistics || {})["状态"]);
-    const mainNode = g.getObjectByName(input ? "绿光" : "红光");
-    const baseNode = g.getObjectByName("Helix001");
+    if (!g) return;
+    const modelId = el.modelId;
+    const isGate = /Gate|Schmitt|Comparator/.test(modelId);
+    if (!/Logic (Input|Output)/.test(modelId) && !isGate) return;
+    const stats = el.statistics || {};
+    const green = new THREE.Color(0.12156863, 0.49019608, 0);
+    const red = new THREE.Color(0.8, 0.13333334, 0);
     const meshes = (node) => {
       if (!node) return [];
       const out = node.isMesh ? [node] : [];
       node.traverse((o) => o.isMesh && out.push(o));
       return out;
     };
+    const own = (node) => {
+      for (const mesh of meshes(node)) {
+        if (mesh.userData.ledOwned) continue;
+        mesh.material = Array.isArray(mesh.material)
+          ? mesh.material.map((m) => m.clone())
+          : mesh.material.clone();
+        mesh.userData.ledOwned = true;
+      }
+    };
+    const paint = (node, color, on) => {
+      for (const mesh of meshes(node)) {
+        for (const m of [].concat(mesh.material)) {
+          m.color?.copy(color);
+          if (m.emissive) {
+            m.emissive.copy(color);
+            m.emissiveIntensity = on ? 0.75 : 0;
+          }
+        }
+      }
+    };
+    // 门电路的输入/输出指示灯：GLB 的 Input*/Output 节点与统计里的
+    // 输入0/输入1/状态 对应；输入绿、输出红，低电平只保留底色不发光。
+    if (isGate) {
+      const inputs = [
+        ["Input_1", "输入0"], ["Input_2", "输入1"],
+        ["Input_3", "输入2"], ["Input_4", "输入3"],
+        ["Input", "输入0"],
+      ];
+      const seen = new Set();
+      for (const [name, key] of inputs) {
+        const node = g.getObjectByName(name);
+        if (!node || seen.has(node)) continue;
+        seen.add(node);
+        own(node);
+        paint(node, green, Number(stats[key]) === 1);
+      }
+      const output = g.getObjectByName("Output");
+      if (output) {
+        own(output);
+        paint(output, red, Number(stats["状态"]) === 1);
+      }
+      return;
+    }
+    const input = modelId === "Logic Input";
+    const color = input ? green : red;
+    const on = input
+      ? Number(el.properties["开关"] ?? 0) !== 0
+      : Number(stats["状态"] ?? el.properties["状态"]) === 1;
+    const mainNode = g.getObjectByName(input ? "绿光" : "红光");
+    const baseNode = g.getObjectByName("Helix001");
     // 材质一次性克隆，避免跨元件实例共享（MaterialPropertyBlock 语义）
     for (const mesh of meshes(mainNode).concat(meshes(baseNode))) {
       if (mesh.userData.ledOwned) continue;
@@ -1279,15 +1328,7 @@ export class App {
       // BaseRenderer._Color = LightColor（底座常亮着色）
       for (const m of [].concat(mesh.material)) m.color?.copy(color);
     }
-    for (const mesh of meshes(mainNode)) {
-      for (const m of [].concat(mesh.material)) {
-        m.color?.copy(color);
-        if (m.emissive) {
-          m.emissive.copy(color);
-          m.emissiveIntensity = on ? 0.75 : 0;
-        }
-      }
-    }
+    paint(mainNode, color, on);
     // Logic Input's checked-in GLB currently has only the OFF button mesh.
     // Do not hide it when switching high; only toggle when both poses exist.
     if (input) setPosePairVisibility(g, "按钮-开", "按钮-关", on);
@@ -2216,6 +2257,7 @@ export class App {
 
   // 载入一份 .plsave 文档（外部导入 / 本地作品 / 自动存档共用）
   async applyDoc(root, { toast = true } = {}) {
+    this.ui?.hideExperimentInfo?.();
     const exp = Experiment.fromPlsave(root);
     // Parse and fetch every model before replacing the user's current document.
     const groups = [];
@@ -2234,8 +2276,9 @@ export class App {
     if (toast) this.ui.toast(`已加载 ${exp.elements.length} 个元件`);
   }
 
-  async loadJson(root) {
+  async loadJson(root, meta) {
     await this.applyDoc(root, { toast: true });
+    this.ui?.setExperimentInfo?.(meta);
   }
 
   // ---- community (plweb-skill) ----------------------------------------
@@ -2293,12 +2336,12 @@ export class App {
     const load = document.createElement("button");
     load.className = "btn work-load";
     load.textContent = "加载";
-    load.onclick = () => this.loadCommunityExperiment(it.ContentID, load);
+    load.onclick = () => this.loadCommunityExperiment(it.ContentID, load, it);
     row.append(info, load);
     list.appendChild(row);
   }
 
-  async loadCommunityExperiment(contentId, btn) {
+  async loadCommunityExperiment(contentId, btn, meta) {
     if (btn) {
       btn.disabled = true;
       btn.textContent = "加载中…";
@@ -2307,6 +2350,7 @@ export class App {
       const data = await getExperiment(contentId);
       const doc = toLocalDoc(data);
       await this.applyDoc(doc, { toast: false });
+      this.ui?.setExperimentInfo?.(meta);
       this.closeCommunityPanel();
       this.ui.toast(`已载入社区作品 · ${data.status.Elements.length} 个元件`);
     } catch (e) {
@@ -2346,9 +2390,6 @@ export class App {
         // Its GLB has no separate display mesh; keep the digital readout available.
         text = multimeterDisplay(el, stats);
         kind = "meter-screen";
-      } else if (DIGITAL_CIRCUIT_MODELS.has(el.modelId) && ("状态" in stats || el.modelId.endsWith("Flipflop"))) {
-        text = Number(stats.状态) ? "H" : "L";
-        kind = "logic-state";
       }
       if (!text) continue;
       world ??= group.localToWorld(new THREE.Vector3(0, (group.userData.size?.y || 0.05) + 0.025, 0));

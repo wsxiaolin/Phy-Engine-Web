@@ -199,7 +199,7 @@ export function connectPortal(app) {
           if (Number(exp?.Type) !== 0 || !Array.isArray(status?.Elements) || !Array.isArray(status?.Wires)) {
             throw new Error("The community item is not a circuit save file");
           }
-          await app.loadJson(root);
+          await app.loadJson(root, message.meta);
           post("editor:response", { id: message.id, result: { loaded: true } });
         } else {
           const snapshot = { document: app.experiment.toPlsave(), thumbnail: null };

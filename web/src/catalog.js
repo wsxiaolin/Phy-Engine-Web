@@ -89,12 +89,14 @@ export function isSupported(modelId) {
 export function pinsOf(modelId) {
   const entry = byId(modelId);
   if (!entry) return [];
+  // Chips whose interface names live in chips.json use the board layout, so
+  // socket labels and wiring anchors share the same names and positions.
+  const detailed = chipBoardPins(modelId, chipSpec(modelId));
+  if (detailed) return detailed;
   if (entry.pins && entry.pins.length) {
     return entry.pins.map((p, i) => ({ name: p.name || `Pin ${i + 1}`, position: p.position, isPositive: !!p.isPositive }));
   }
   const spec = chipSpec(modelId);
-  const detailed = chipBoardPins(modelId, spec);
-  if (detailed) return detailed;
   if (!spec) return [];
   const outN = spec.outputs.length;
   const inN = spec.inputs.length;
