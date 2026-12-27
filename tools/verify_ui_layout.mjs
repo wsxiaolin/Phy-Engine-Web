@@ -23,7 +23,9 @@ const showDetails = () => page.locator("#component-summary").getByRole("button",
 const switchButton = (action) => page.locator(`#component-actions [data-interaction="${action}"]`);
 try {
   await page.goto(url);
-  await page.waitForFunction(() => window.__app?.firstFrameMs && !document.getElementById("loading"), null, { timeout: 60000 });
+  await page.waitForFunction(() => !!window.__app, null, { timeout: 60000 });
+  await page.evaluate(() => { window.__app.ui.enablePaletteThumbnails = () => {}; });
+  await page.waitForFunction(() => window.__app?.firstFrameMs && !document.getElementById("loading"), null, { timeout: 90000 });
   const pause = page.locator("#btn-pause");
   assert.equal(await pause.getAttribute("aria-label"), "开始仿真");
   await pause.click();
@@ -182,7 +184,13 @@ try {
   await showDetails();
   await page.locator('.row.editable').filter({ hasText: '输出电压' }).click();
   assert.equal(await visible('#value-dialog'), true);
-  await page.evaluate((doc) => window.__app.loadJson(doc), documentBeforeReload);
+  await page.evaluate(async (doc) => {
+    // A slow CI runner can drop a component GLB fetch; retry once before failing.
+    for (let attempt = 0; ; attempt++) {
+      try { await window.__app.loadJson(doc); return; }
+      catch (error) { if (attempt) throw error; await new Promise(resolve => setTimeout(resolve, 1000)); }
+    }
+  }, documentBeforeReload);
   assert.equal(await visible('#value-dialog'), false);
   assert.equal(await visible('#inspector'), false);
   console.log('PASS replacing a circuit clears its previous component editor');

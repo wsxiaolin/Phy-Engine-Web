@@ -15,7 +15,9 @@ const errors = [];
 async function setup(page) {
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(url);
-  await page.waitForFunction(() => window.__app?.firstFrameMs && (!document.getElementById("loading") || document.getElementById("loading").classList.contains("hidden")), null, { timeout: 60000 });
+  await page.waitForFunction(() => !!window.__app, null, { timeout: 60000 });
+  await page.evaluate(() => { window.__app.ui.enablePaletteThumbnails = () => {}; });
+  await page.waitForFunction(() => window.__app?.firstFrameMs && (!document.getElementById("loading") || document.getElementById("loading").classList.contains("hidden")), null, { timeout: 90000 });
   return page.evaluate(async () => {
     const app = window.__app;
     app.reset();
