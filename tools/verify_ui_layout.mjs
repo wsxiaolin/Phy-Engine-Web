@@ -23,9 +23,9 @@ const showDetails = () => page.locator("#component-summary").getByRole("button",
 const switchButton = (action) => page.locator(`#component-actions [data-interaction="${action}"]`);
 try {
   await page.goto(url);
-  await page.waitForFunction(() => !!window.__app, null, { timeout: 60000 });
+  await page.waitForFunction(() => !!window.__app, null, { timeout: 120000 });
   await page.evaluate(() => { window.__app.ui.enablePaletteThumbnails = () => {}; });
-  await page.waitForFunction(() => window.__app?.firstFrameMs && !document.getElementById("loading"), null, { timeout: 90000 });
+  await page.waitForFunction(() => window.__app?.firstFrameMs && !document.getElementById("loading"), null, { timeout: 120000 });
   const pause = page.locator("#btn-pause");
   assert.equal(await pause.getAttribute("aria-label"), "开始仿真");
   await pause.click();

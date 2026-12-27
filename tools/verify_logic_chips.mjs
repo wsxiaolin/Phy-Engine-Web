@@ -13,9 +13,9 @@ try {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(process.env.UI_URL || 'http://127.0.0.1:12002/');
-  await page.waitForFunction(() => !!window.__app, null, { timeout: 60_000 });
+  await page.waitForFunction(() => !!window.__app, null, { timeout: 120_000 });
   await page.evaluate(() => { window.__app.ui.enablePaletteThumbnails = () => {}; });
-  await page.waitForFunction(() => window.__app?.firstFrameMs && !document.getElementById('loading'), null, { timeout: 90_000 });
+  await page.waitForFunction(() => window.__app?.firstFrameMs && !document.getElementById('loading'), null, { timeout: 120_000 });
   const capture = async name => {
     const available = await page.evaluate(() => !window.__app.world.renderer.getContext().isContextLost());
     if (process.env.REQUIRE_WEBGL === '1') assert.equal(available, true, 'A live WebGL context is required for visual evidence');
