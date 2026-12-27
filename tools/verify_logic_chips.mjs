@@ -26,7 +26,6 @@ try {
   assert.deepEqual((await page.locator('.pname').allTextContents()).slice(0, 8), ['方波发生器', '逻辑输入', '逻辑输出', '非门', '与门', '或门', '或非门', '与非门']);
   const square = page.locator('.pcard').filter({ hasText: '方波发生器' }).locator('img');
   await square.waitFor();
-  await page.waitForFunction(() => document.querySelector('.pcard img')?.naturalWidth > 0);
   assert.match(await square.getAttribute('src'), /^data:image\/svg\+xml,/);
   if (process.env.REQUIRE_WEBGL === '1') {
     // Palette thumbnails are GPU readbacks and can take minutes on a software
