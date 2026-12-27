@@ -45,7 +45,7 @@ try {
     app.select(null);
     return { full: full.id, half: half.id, timer: timer.id, a: a.id, b: b.id, cin: cin.id, sum: sum.id, carry: carry.id };
   });
-  for (const [id, expected] of [[parts.full, ['S', 'C', 'B', 'Cin', 'A']], [parts.half, ['S', 'C', 'B', 'A']], [parts.timer, ['Ground', 'Trig', 'Out', 'Reset', 'Ctrl', 'Thr', 'Dis', 'V+']]]) {
+  for (const [id, expected] of [[parts.full, ['S', 'Cout', 'B', 'Cin', 'A']], [parts.half, ['S', 'C', 'B', 'A']], [parts.timer, ['Ground', 'Trig', 'Out', 'Reset', 'Ctrl', 'Thr', 'Dis', 'V+']]]) {
     const model = await page.evaluate(id => {
       const group = window.__app.elementObjects.get(id);
       return { pins: group.userData.pinNames, ink: !!group.getObjectByName('Board silkscreen'), sockets: group.userData.pinNames.map((_, i) => !!group.getObjectByName(`Pin ${i + 1} socket`)) };
@@ -83,7 +83,7 @@ try {
     await clickPin(source, await firstPin(source));
     await clickPin(parts.full, pin);
   }
-  for (const [target, pin] of [[parts.sum, 'S'], [parts.carry, 'C']]) {
+  for (const [target, pin] of [[parts.sum, 'S'], [parts.carry, 'Cout']]) {
     await clickPin(parts.full, pin);
     await clickPin(target, await firstPin(target));
   }

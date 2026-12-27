@@ -49,9 +49,17 @@ try {
   assert.equal(await page.locator("#palette").evaluate((el) => el.inert), true);
   await page.click("#btn-add");
   assert.equal(await page.locator("#palette").evaluate((el) => el.inert), false);
+  assert.equal(await page.locator("#btn-ar").count(), 1);
+  assert.equal(await visible("#btn-info"), true);
+  assert.equal(await visible("#experiment-info"), false, "No community experiment is open yet");
+  await page.click("#btn-info");
+  assert.equal(await page.locator("#experiment-dialog").evaluate((el) => el.open), true);
+  await page.click("#experiment-dialog-close");
+  await page.click("#btn-ar");
+  assert.equal(await page.locator("#ar-dialog").evaluate((el) => el.open), true);
+  await page.click("#ar-dialog-close");
   await page.click("#btn-more");
   assert.equal(await visible("#more-menu"), true);
-  assert.equal(await page.locator("#btn-ar").count(), 0);
   assert.equal(await page.locator("#palette").evaluate((el) => el.inert), true);
   assert.equal(await page.locator(".drawer-row").count(), 6);
   const menu = await page.locator("#more-menu").boundingBox();
