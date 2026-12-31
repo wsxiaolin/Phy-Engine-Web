@@ -1,0 +1,117 @@
+name: Sync upstream engines
+
+on:
+  schedule:
+    - cron: '23 */4 * * *'
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: sync-engine-locks
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: >-
+      github.repository == 'wsxiaolin/Phy-Engine-Web' && github.ref == 'refs/heads/main' &&
+      vars.SYNC_APP_ID != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: upstream-sync
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        engine: [rust, circuit]
+    outputs:
+      # Only the circuit leg emits these outputs.
+      candidate: ${{ steps.publish.outputs.candidate }}
+      revision: ${{ steps.publish.outputs.revision }}
+    env:
+      ENGINE: ${{ matrix.engine }}
+      GIT_LFS_SKIP_SMUDGE: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          lfs: false
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Check sync and auto-merge policy offline
+        run: node --test --test-concurrency=1 .github/scripts/*.test.mjs
+      - name: Install LFS clean filter without downloading assets
+        if: matrix.engine == 'circuit'
+        run: git lfs install --local --skip-smudge
+      - name: Resolve forward-only pins and verify inputs (no execution of upstream code)
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/sync-engines.mjs plan
+      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        if: steps.plan.outputs.mode != ''
+        id: app
+        with:
+          app-id: ${{ vars.SYNC_APP_ID }}
+          private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Publish only verified paths with a repository-scoped App installation
+        if: steps.plan.outputs.mode != ''
+        id: publish
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SYNC_BOT: ${{ steps.app.outputs.app-slug }}[bot]
+          MODE: ${{ steps.plan.outputs.mode }}
+          TARGET: ${{ steps.plan.outputs.target }}
+        run: node .github/scripts/sync-engines.mjs publish
+      - name: Request additional read scopes only after the PR exists
+        if: vars.SYNC_AUTO_MERGE == 'true' && steps.publish.outputs.pr != ''
+        id: guard
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.SYNC_APP_ID }}
+          private-key: ${{ secrets.SYNC_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-administration: read
+          permission-actions: read
+          permission-checks: read
+      - name: Request native auto-merge only behind verified branch protection
+        if: vars.SYNC_AUTO_MERGE == 'true' && steps.publish.outputs.pr != ''
+        env:
+          GH_TOKEN: ${{ steps.guard.outputs.token }}
+          SYNC_BOT: ${{ steps.guard.outputs.app-slug }}[bot]
+          SYNC_PR: ${{ steps.publish.outputs.pr }}
+          SYNC_HEAD: ${{ steps.publish.outputs.head }}
+          SYNC_BRANCH: ${{ steps.publish.outputs.branch }}
+        run: node .github/scripts/enable-sync-merge.mjs
+
+  compile:
+    # An unrelated Rust failure must not suppress a validated circuit dispatch.
+    needs: sync
+    if: >-
+      !cancelled() && github.repository == 'wsxiaolin/Phy-Engine-Web' &&
+      github.ref == 'refs/heads/main' && needs.sync.outputs.candidate != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Dispatch the existing read-only build on the exact candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ needs.sync.outputs.candidate }}
+          REVISION: ${{ needs.sync.outputs.revision }}
+        run: |
+          set -euo pipefail
+          [[ "$BRANCH" =~ ^automation/circuit-build/${GITHUB_SHA}-[0-9a-f]{40}$ ]]
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BRANCH" --jq .object.sha)" = "$REVISION"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          gh workflow run circuit-wasm.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
