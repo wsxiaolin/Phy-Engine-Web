@@ -42,38 +42,34 @@ export function initScene(canvas) {
   controls.maxDistance = 3.2;
   controls.update();
 
-  // 灯光：偏氛围化的室内光。窗口侧（+Z）暖白平行光在桌面形成一片暖光池，
-  // 环境光压低，整体对比更强，接近 Unity 客户端的观感。
-  const hemi = new THREE.HemisphereLight(0x9a9d8e, 0x5b5346, 0.55);
-  scene.add(hemi);
+  // Keep vertical panels readable without washing black plastic out.
+  scene.add(new THREE.HemisphereLight(0xc4c3cf, 0x917e6a, 0.55));
 
-  // Unity LH→GLB RH 镜像：方向向量 x 取反
-  const mirrorDir = (v) => v.set(-v.x, v.y, v.z);
-  const qToDir = (x, y, z, w) => {
-    const q = new THREE.Quaternion(x, y, z, w);
-    return new THREE.Vector3(0, 0, 1).applyQuaternion(q); // Unity light forward = +Z
-  };
-
-  // 平行光1（367406135）：色(1,0.941,0.741) 强度0.5 rot(-0.483,0.224,-0.129,-0.837)
-  const key = new THREE.DirectionalLight(0xfff0bd, 0.5);
-  key.position.copy(mirrorDir(qToDir(-0.4829629, 0.22414394, -0.12940957, -0.83651626)));
+  // Unity directional light 2004604105 emits along local +Z. Three's
+  // position points back towards the source, not along the incoming ray.
+  const incoming = new THREE.Vector3(0, 0, 1).applyQuaternion(
+    new THREE.Quaternion(0.17101005, 0.8137977, -0.46984637, 0.29619813),
+  );
+  incoming.x *= -1;
+  const key = new THREE.DirectionalLight(0xfff0bd, 0.85);
+  key.target.position.set(0, TABLE_Y, 0);
+  key.position.copy(key.target.position).addScaledVector(incoming, -2.4);
   key.castShadow = true;
   key.shadow.mapSize.set(2048, 2048);
-  const s = 4.5;
-  key.shadow.camera.left = -s;
-  key.shadow.camera.right = s;
-  key.shadow.camera.top = s;
-  key.shadow.camera.bottom = -s;
-  key.shadow.camera.near = 0.5;
-  key.shadow.camera.far = 12;
-  key.shadow.bias = -0.0005;
-  scene.add(key);
+  // Fit the bench, not the room. Clip the ceiling above the work area.
+  Object.assign(key.shadow.camera, {
+    left: -1.3, right: 1.3, top: 1.3, bottom: -1.3, near: 1, far: 4,
+  });
+  key.shadow.camera.updateProjectionMatrix();
+  key.shadow.normalBias = 0.001;
+  key.shadow.bias = -0.00015;
+  scene.add(key, key.target);
 
-  // 平行光2（1370817081）：色(1,0.984,0.890) 强度1 pos(0,3,14.38) rot(0.016,-0.326,0.944,0.048)
-  const fill = new THREE.DirectionalLight(0xfffae3, 1.0);
-  const d2 = mirrorDir(qToDir(0.016420886, -0.3262683, 0.94393986, 0.047507923));
-  fill.position.set(0, 3, 14.38).add(d2.multiplyScalar(5));
-  scene.add(fill);
+  // The Unity UI light is layer masked. Use a short-range, unshadowed
+  // work light instead of shining that directional light across the room.
+  const workLight = new THREE.PointLight(0xfff2da, 0.48, 1.65, 2);
+  workLight.position.set(0, TABLE_Y + 0.55, 0.02);
+  scene.add(workLight);
 
   const roomGroup = new THREE.Group();
   scene.add(roomGroup);
@@ -116,12 +112,14 @@ export async function loadRoom(roomGroup) {
         o.material.side = THREE.DoubleSide;
         if (o.material.map) o.material.map.colorSpace = THREE.SRGBColorSpace;
       }
-      // 桌面/地板哑光化：GLB 自带 roughness 0.5/0.636 配环境贴图反光刺眼，
-      // 压高光保留漫反射纹理（table-0: Table001，floor-0）
+      // Preserve the exported wood tint and metallic factor (0.036).
+      // Broaden the highlight without flattening the grain. Three uses
+      // scene.environmentIntensity unless the material has its own envMap.
       if (o.material?.name === "table-0") {
-        o.material.roughness = 0.95;
-        o.material.metalness = 0.0;
+        o.material.roughness = 0.76;
+        o.material.envMap = roomGroup.parent?.environment ?? null;
         o.material.envMapIntensity = 0.18;
+        if (o.material.map) o.material.map.anisotropy = 4;
       } else if (o.material?.name === "floor-0") {
         o.material.roughness = 0.82;
         o.material.metalness = 0.08;

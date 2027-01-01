@@ -23,6 +23,11 @@ async function template(modelId) {
         o.castShadow = true;
         o.receiveShadow = true;
         if (o.material && o.material.map) o.material.map.colorSpace = THREE.SRGBColorSpace;
+        // Electro06 stores a gray emission color but Unity disables _EMISSION.
+        // Correct the shipped GLB before both preview and scene clones are made.
+        if (modelId === "Student Source" && o.material?.name === "Electro06") {
+          o.material.emissive.setHex(0x000000);
+        }
       }
     });
     // Only template boards need generated sockets. Never overlay a second
