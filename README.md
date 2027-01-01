@@ -56,7 +56,7 @@ Browser interaction checks are in `tools/verify_*.mjs`. They require a Chromium 
 
 Normal frontend work uses the checked-in WASM and assets. Rebuild them only when changing the C++ Phy-Engine or the Unity source assets.
 
-To update the circuit runtime, change the full upstream SHA in [`tools/wasm-source.json`](tools/wasm-source.json), let the **Circuit WASM build** PR workflow build and electrically test it with emsdk 4.0.22, then synchronize that successful run:
+[Upstream synchronization](docs/UPSTREAM_SYNC.md) can propose verified engine updates on a schedule or on demand. It does not change the deployment inputs until a PR merges. For a manual circuit update, change the full upstream SHA in [`tools/wasm-source.json`](tools/wasm-source.json), let the **Circuit WASM build** PR workflow build and electrically test it with emsdk 4.0.22, then synchronize that successful run:
 
 ```sh
 node tools/sync-wasm.mjs --run RUN_ID

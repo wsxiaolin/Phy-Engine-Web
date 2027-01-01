@@ -62,4 +62,4 @@ git lfs pull --include='build/wasm/phy_engine.wasm' --exclude=''
 node tools/sync-wasm.mjs --check
 ```
 
-After the synchronized commit, require Editor CI and the remote circuit smoke to pass, including frontend 8-bit support, before merging. Build artifacts expire after 14 days; if synchronization is delayed, rerun the same pinned workflow. Once committed, the runtime and digest lock survive that expiration. Manual `workflow_dispatch` is also available once the workflow exists on the default branch. No workflow commits, publishes, or merges on its own.
+After the synchronized commit, require Editor CI and the remote circuit smoke to pass, including frontend 8-bit support, before merging. Build artifacts expire after 14 days; if synchronization is delayed, rerun the same pinned workflow. Once committed, the runtime and digest lock survive that expiration. Manual `workflow_dispatch` is also available once the workflow exists on the default branch. The build itself only produces an artifact. The separate [upstream synchronizer](UPSTREAM_SYNC.md) can propose reviewed updates and optionally request GitHub's protected auto-merge.

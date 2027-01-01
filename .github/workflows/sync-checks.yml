@@ -1,0 +1,30 @@
+name: Engine update gate
+
+# An unconditional job name can be required on main, unlike path-filtered builds.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  verify:
+    name: Verified engine update
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - name: Identify machine updates
+        run: echo 'Editor CI remains required separately for all changes.'
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        if: startsWith(github.head_ref, 'automation/sync-')
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Wait for all expected jobs on this exact sync PR
+        if: startsWith(github.head_ref, 'automation/sync-')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/verify-engine-checks.mjs

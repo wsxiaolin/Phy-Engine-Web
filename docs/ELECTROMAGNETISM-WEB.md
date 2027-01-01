@@ -67,17 +67,15 @@ for choosing an object and editing its position/parameters without pointing.
 ## Pinned wasm-bindgen artefacts
 
 `tools/sync-electromagnetism-engine.mjs` downloads the five tracked `pkg/` files
-from upstream commit
-[`f6572a1f944a2a89349a7b65effe92db0df74e3d`](https://github.com/wsxiaolin/electromagnetism-engine-rust/commit/f6572a1f944a2a89349a7b65effe92db0df74e3d)
+at the exact commit in [`electromagnetism-lock.json`](../tools/electromagnetism-lock.json)
 and verifies each SHA256 before installing changed files. Valid files are reused
 without network access. Generated package files are ignored in this repository
 and recreated before every dev/build, including the Editor CI and Pages build.
-The upstream WASM SHA256 is
-`e182b5466938cc616e8851f8f7e720853cad57e1647c79c83aafe0347f85a05b`.
+[Upstream synchronization](UPSTREAM_SYNC.md) refreshes the commit and five hashes together.
 
-The single Editor CI job runs `npm ci`, the Vite build (with sync), JavaScript
+Editor CI runs `npm ci`, the Vite build (with sync), JavaScript
 syntax checks and the Node API smoke test alongside existing circuit checks.
-There is no browser job. Smoke covers the production wrapper, all three
+The browser parity workflow also covers runtime updates. Smoke covers the production wrapper, all three
 integrators, SI coordinate mapping, uniform E/B, Lorentz force, test-charge
 source exclusion, magnet field/segment forces, compass torque, and both WASM
 paths in build output. Concurrency cancels superseded runs.
