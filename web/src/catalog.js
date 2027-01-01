@@ -75,7 +75,7 @@ const SUPPORTED = new Set([
 
   // 2026-11-29: Engine eaeb072 的 49 条别名中，经 PhysicsLab build/analyze/write_back
   // 验证的二引脚元件。其余需引擎侧增加多引脚映射或显式电阻网络展开。
-  "Basic Diode", "Light-Emitting Diode", "Dual Light-Emitting Diode", "Photodiode",
+  "Basic Diode", "Light-Emitting Diode", "Dual Light-Emitting Diode", "Color Light-Emitting Diode", "Photodiode",
   "Buzzer", "Electric Bell", "Electric Fan", "Musical Box", "Incandescent Lamp",
   "Fuse Component", "Photoresistor", "Resistance Box", "Simple Instrument", "Current Source",
 ]);
@@ -94,12 +94,12 @@ export function pinsOf(modelId) {
   if (!entry) return [];
   const spec = chipSpec(modelId);
   if (isByteBoard(modelId)) {
-    // Pin 1..8 = PL 0..7 = b7..b0. Both boards have two banks of four,
-    // even though all eight pins have the same electrical direction.
+    // Unity Pin 1..8 maps to saved index 0..7 and bit 0..7 on both boards.
+    // The catalog already mirrors X. Each bank has the same electrical role.
     const sockets = entry.pins?.length === 8 ? entry.pins : [];
     const rows = [-0.07, -0.023, 0.023, 0.07];
     return Array.from({ length: 8 }, (_, i) => ({
-      name: spec?.pins?.[i] ?? `b${7 - i}`,
+      name: spec?.pins?.[i] ?? `b${i}`,
       position: sockets[i]?.position ?? [i < 4 ? -0.06 : 0.06, 0.02, rows[i % 4]],
       isPositive: modelId === "8bit Input",
     }));

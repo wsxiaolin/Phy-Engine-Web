@@ -43,6 +43,12 @@ class PinTests(unittest.TestCase):
         self.assertEqual(pin_position(self.pf, self.pin, mirror=False), [-3, -13, 0])
         self.assertEqual(transform_point(self.transforms, self.transforms[3], (0, 0, 0)), [-3, -7, 0])
 
+    def test_component_root_initial_trs_is_excluded_when_cc_identifies_it(self):
+        pf = copy.deepcopy(self.pf)
+        pf['monobehaviours'][100]['m_GameObject'] = {'fileID': 10}
+        self.assertEqual(pin_position(pf, pf['monobehaviours'][101]), [-6, 17, 0])
+        self.assertEqual(pin_position(pf, pf['monobehaviours'][101], mirror=False), [6, 17, 0])
+
     def test_explicit_wire_position_wins_over_collider(self):
         self.transforms[4] = transform(40, 3, position=(0, 1, 0), scale=(100, 100, 100))
         self.pin['WirePosition']['fileID'] = 4
@@ -71,6 +77,33 @@ class PinTests(unittest.TestCase):
         with patch('fix_pins.find_prefab', return_value='fixture.prefab'), patch('fix_pins.parse_prefab', return_value=self.pf):
             with self.assertRaisesRegex(ValueError, 'Pin order differs'):
                 update_catalog(cat, 'unused', ['Test'])
+
+    def test_checked_in_anchors_match_four_component_static_reference(self):
+        expected = {
+            'Relay Component': [
+                [-0.06, 0.033241, -0.025], [-0.0, 0.063372, 0.0],
+                [-0.06, 0.033241, 0.025], [0.06, 0.033372, -0.025],
+                [0.06, 0.033372, 0.025],
+            ],
+            'Resistance Law': [
+                [-0.14, 0.043986, 0.0472], [-0.14, 0.043986, 0.0151],
+                [-0.14, 0.043986, -0.0199], [-0.14, 0.043986, -0.0522],
+                [0.14, 0.044156, 0.0472], [0.14, 0.044156, 0.0151],
+                [0.14, 0.044156, -0.0199], [0.14, 0.044156, -0.0522],
+            ],
+            'Solenoid': [
+                [-0.028563, 0.208726, 0.011968], [0.034633, 0.208726, 0.012702],
+                [-0.062013, 0.208726, 0.012418], [0.063283, 0.208726, 0.013302],
+            ],
+            'Multimeter': [
+                [0.08394, 0.037421, 0.091], [0.08394, 0.037421, 0.117],
+            ],
+        }
+        cat = json.loads((ROOT / 'build/assets/catalog.json').read_text())
+        for model, positions in expected.items():
+            entries = [entry for entry in cat if entry['ModelID'] == model]
+            self.assertEqual(len(entries), 1)
+            self.assertEqual([pin['position'] for pin in entries[0]['pins']], positions)
 
     def test_checked_in_anchors_match_prefab_reference(self):
         # Physics-Lab 3458f89dce9e, CircuitComponent.OnPoolCreating/TransformPoint.

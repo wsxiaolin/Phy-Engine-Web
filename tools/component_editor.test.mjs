@@ -3,11 +3,15 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import vm from "node:vm";
+import * as byteAdapter from "../web/src/byte-adapter.js";
+import * as meters from "../web/src/meters.js";
+import * as simulation from "../web/src/simulation.js";
 
 // Evaluate just the UI/App definitions with their renderer imports stubbed.
 // This suite needs neither npm dependencies, a WASM build, nor a browser.
 const source = (file) => readFileSync(new URL(`../web/src/${file}`, import.meta.url), "utf8");
-const strip = (text) => text.replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
+const strip = (text) => text.replace(/^(?:import .*|export \{.*);\n/gm, "").replace(/^export /gm, "");
+const chips = JSON.parse(readFileSync(new URL("../build/assets/chips.json", import.meta.url), "utf8"));
 class Element {
   constructor(document) {
     this.document = document;
@@ -45,9 +49,14 @@ const context = vm.createContext({
   THREE: { Vector3: class {} },
   isSupported: () => true,
   performance: { now: () => 0 },
-  expandMeters: (elements, wires) => ({ elements, wires }),
-  METER_MODELS: new Set(),
-  pinsOf: (modelId) => Array.from({ length: ({ "8bit Input": 8, "8bit Display": 8, Resistor: 2, Comparator: 3, "Logic Input": 1, "Logic Output": 1, "Schmitt Trigger": 2 })[modelId] || 0 }),
+  ...byteAdapter,
+  ...meters,
+  ...simulation,
+  chipSpec: (modelId) => chips[modelId],
+  syncByteBoard() {},
+  syncComponentPose() {},
+  setPinsVisible() {},
+  highlightPin() {},
 });
 vm.runInContext(strip(source("logic-chip-layout.js")), context);
 vm.runInContext(strip(source("interactions.js")), context);
@@ -75,7 +84,7 @@ test("byte readouts refresh in place using the initial inspector format", () => 
   const ui = Object.create(UI.prototype);
   ui.inspector = new Element(document);
   ui.inspRows = {
-    querySelectorAll: () => ["十进制显示值", "二进制显示值"].map((property) => ({
+    querySelectorAll: () => ["十进制显示值", "二进制显示值", "十六进制显示值", "ASCII显示值"].map((property) => ({
       dataset: { property },
       querySelector: () => ({ replaceChildren() {}, set textContent(value) { values[property] = value; } }),
     })),
@@ -86,6 +95,8 @@ test("byte readouts refresh in place using the initial inspector format", () => 
     const display = formatDisplayByte({ 十进制: value });
     assert.equal(values["十进制显示值"], display.decimal);
     assert.equal(values["二进制显示值"], display.binary);
+    assert.equal(values["十六进制显示值"], display.hex);
+    assert.equal(values["ASCII显示值"], display.ascii);
     assert.equal(display.binary.length, 8);
   }
   assert.ok(source("app.js").includes("const display = formatDisplayByte(st);"));
@@ -101,7 +112,8 @@ test("Is/Kp keep precision and allow values around both defaults", () => {
       assert.equal(Number(fmtVal(near, "", model, key)), near);
     }
   }
-  assert.deepEqual(plain(propRange("电阻", 100, "Resistor")), { min: 0, max: 1000, step: 1 });
+  assert.deepEqual(plain(propRange("电阻", 100, "Resistor")), { min: 0.1, max: 1e6, step: 0 });
+  assert.deepEqual(plain(propRange("电阻", 100, "Resistance Box")), { min: 0.1, max: 1e4, step: 0 });
   assert.deepEqual(plain(propRange("滑块位置", 0.5, "Slide Rheostat")), { min: 0, max: 1, step: 0.01 });
   assert.equal(fmtVal(12.345, "V", "Battery Source", "电压"), "12.3 V");
 });
@@ -191,8 +203,8 @@ test("8bit editor payload preserves all lanes in digital-only and mixed circuits
     app.rails = { selection: null };
     app.ui = { setPerf() {}, toast(message) { throw new Error(message); } };
     app.engine = {
-      load(json) { this.payload = JSON.parse(JSON.parse(json).Experiment.StatusSave); },
-      build() {}, analyze() {}, digitalClk() {}, writeBack() {},
+      prepare(sub) { this.payload = JSON.parse(sub.toPlsave(undefined, { includeTransient: true }).Experiment.StatusSave); },
+      destroy() {}, digitalClk() {}, writeBack() {},
       dump() { return JSON.stringify({ StatusSave: JSON.stringify({ Elements: [] }) }); },
     };
     app.simulate(false);
@@ -225,10 +237,14 @@ test("8bit editor payload preserves all lanes in digital-only and mixed circuits
     makeElement("Resistor", "r2", { 电阻: 100 }),
   ], [
     ...byteWires,
-    { source: "input", sourcePin: 0, target: "cmp", targetPin: 0, colorName: "蓝色导线" },
-    { source: "cmp", sourcePin: 1, target: "r1", targetPin: 0, colorName: "蓝色导线" },
+    { source: "input", sourcePin: 0, target: "cmp", targetPin: 1, colorName: "蓝色导线" },
+    { source: "cmp", sourcePin: 2, target: "r1", targetPin: 0, colorName: "蓝色导线" },
     { source: "r1", sourcePin: 1, target: "r2", targetPin: 0, colorName: "蓝色导线" },
+    { source: "cmp", sourcePin: 0, target: "r2", targetPin: 1, colorName: "蓝色导线" },
   ]);
+  assert.ok(mixed.Wires.some(w => w.Source === "input" && w.Target === "cmp" && w.TargetPin === 0));
+  assert.ok(mixed.Wires.some(w => w.Source === "cmp" && w.SourcePin === 1 && w.Target === "r1"));
+  assert.ok(mixed.Wires.some(w => w.Source === "cmp" && w.SourcePin === 2 && w.Target === "r2"));
   const groundWire = mixed.Wires.find((w) => w.Source === "__ground__");
   assert.deepEqual([groundWire?.Target, groundWire?.TargetPin], ["r1", 0]);
   assert.ok(!mixed.Wires.some((w) => w.Source === "__ground__" && w.Target === "input"));
@@ -242,18 +258,33 @@ test("unsafe synthetic ground is reported without loading or throwing from simul
     { id: "input", modelId: "8bit Input", position: { x: 0, y: 0, z: 0 }, properties: { 十进制: 255 } },
     { id: "cmp", modelId: "Comparator", position: { x: 1, y: 0, z: 0 }, properties: {} },
   ];
-  exp.wires = [{ source: "input", sourcePin: 0, target: "cmp", targetPin: 0, colorName: "蓝色导线" }];
+  exp.wires = [{ source: "input", sourcePin: 0, target: "cmp", targetPin: 1, colorName: "蓝色导线" }];
   app.experiment = exp;
   const messages = [];
-  app.ui = { toast: (message) => messages.push(message) };
+  const refreshed = [];
+  app.rails = { selection: "cmp" };
+  app.elementObjects = new Map(exp.elements.map(el => [el.id, {}]));
+  app.syncLED = el => refreshed.push([el.id, plain(el.statistics)]);
+  app.ui = {
+    inspector: new Element(document),
+    updateInspectorStats(el) { refreshed.push(["inspector", plain(el.statistics)]); },
+    toast: (message) => messages.push(message),
+  };
   let loaded = false;
-  app.engine = { load() { loaded = true; } };
+  app.engine = { prepare() { loaded = true; }, destroy() {} };
+  exp.getElement("cmp").statistics = { 状态: 1 };
   assert.doesNotThrow(() => app.simulate(false));
+  assert.deepEqual(refreshed, [["input", {}], ["cmp", {}], ["inspector", {}]]);
   assert.match(app.lastSimError, /接地/);
   assert.equal(loaded, false);
   assert.deepEqual(messages, []);
   assert.doesNotThrow(() => app.simulate(true));
   assert.deepEqual(messages, [app.lastSimError]);
+  exp.wires = [];
+  exp.getElement("input").statistics = { 0: 1 };
+  app.simulate(false);
+  assert.equal(app.lastSimError, undefined);
+  assert.deepEqual(refreshed.slice(-3), [["input", {}], ["cmp", {}], ["inspector", {}]]);
 });
 
 test("8bit models are enabled only with the checked-in adapter-verified runtime", async () => {
@@ -274,7 +305,7 @@ function interactionApp(modelId, properties = { 开关: 0 }, { inspectorOpen = f
   canvas.setPointerCapture = (id) => captured.add(id);
   canvas.hasPointerCapture = (id) => captured.has(id);
   canvas.releasePointerCapture = (id) => captured.delete(id);
-  const group = { userData: { elementId: el.id }, position: { set(x, y, z) { this.x = x; this.z = z; } } };
+  const group = { userData: { elementId: el.id, pinMarkers: [{ userData: { pinIndex: 0 } }] }, position: { set(x, y, z) { this.x = x; this.z = z; } } };
   const body = { name: "base", parent: group };
   const states = [];
   let scheduled = 0;
@@ -290,21 +321,28 @@ function interactionApp(modelId, properties = { 开关: 0 }, { inspectorOpen = f
   let inspectorRefreshes = 0;
   app.ui = {
     componentActions: new Element(document),
+    componentSummary: new Element(document),
+    removePins: new Element(document),
     inspector,
+    hideInspector() { inspector.classList.add("hidden"); },
+    showWireBar() {}, hideWireBar() {}, toast() {},
     updateSwitchState() { if (inspectorOpen) inspectorRefreshes++; },
   };
+  app._selectBox = { visible: true };
+  app.wireSystem = { group: { children: [] } };
+  app.raycaster = { intersectObjects: () => [] };
   app.showInspector = () => { inspectorRefreshes++; };
   app.showComponentSummary = () => { summaryRefreshes++; };
   app.setPointer = () => {};
   app.pickPin = () => null;
-  app.pick = () => ({ group, hit: { object: body } });
+  app.pick = () => ({ group, hit: { object: body, distance: 2 } });
   app.planePoint = () => ({ x: 0.2, z: 0.3 });
   canvas.getBoundingClientRect = () => ({ left: 0, top: 0, right: 100, bottom: 100 });
   app.overCanvas = () => false; // A newly opened overlay may cover the release.
   app.syncPole = () => {};
   app.syncLED = () => {};
   app.syncWires = () => {};
-  app.cancelWire = () => {};
+  app.updateWireDeletePins = () => {};
   app.scheduleSimulate = () => scheduled++;
   app.simulate = () => states.push(context.switchState(el));
   const listeners = {};
@@ -390,23 +428,87 @@ test("plain taps dispatch once while drag, cancellation, foreign pointers and lo
   assert.equal(h.app.rails.dragging, null);
 });
 
-test("terminal presses and pending wires never dispatch component taps", () => {
-  const h = interactionApp("Logic Input");
-  const pin = { userData: { pinIndex: 0 } };
-  h.app.pickPin = () => ({ group: h.group, pin });
-  h.app.overCanvas = () => true;
-  h.app.ui.toast = () => {};
-  h.app.ui.removePins = new Element(document);
-  h.app.updateWireDeletePins = () => {};
-  h.app.beginWire = (group, pinIndex) => { h.app.rails.pendingWire = { id: group.userData.elementId, pinIndex }; };
+test("wire taps clear stale selection without activating a switch behind the wire or allowing keyboard deletion", () => {
+  for (const pointerType of ["mouse", "touch"]) {
+    for (const mode of ["idle", "pending", "disconnect"]) {
+      const h = interactionApp("Simple Switch", { 开关: 0 }, { inspectorOpen: true });
+      const { app, el } = h;
+      app.bindJoystick();
+      const wire = app.experiment.addWire(el.id, 0, "other", 1, "红色导线");
+      app.raycaster.intersectObjects = () => [{ distance: 1 }];
+      const deleted = [];
+      app.deleteElement = (id) => deleted.push(id);
+      const pressDelete = () => {
+        for (const key of ["Delete", "Backspace"]) h.emit("keydown", { key, preventDefault() {} });
+      };
+      if (mode === "pending") app.beginWire(h.group, 0);
+      if (mode !== "idle") {
+        app.showWireDisconnect([wire], { keepPending: true });
+        pressDelete();
+      }
+      h.canvas.emit("pointerdown", h.pointer({ pointerType }));
+      h.canvas.emit("pointerup", h.pointer({ pointerType }));
+      pressDelete();
+      assert.deepEqual(deleted, []);
+      assert.equal(app.experiment.wires[0], wire);
+      assert.equal(app.rails.selection, null);
+      assert.equal(app.rails.pendingWire, null);
+      assert.equal(app.rails.wireDeleteSelection, null);
+      assert.equal(app._selectBox.visible, false);
+      for (const panel of [app.ui.inspector, app.ui.componentSummary, app.ui.componentActions, app.ui.removePins]) {
+        assert.ok(panel.classList.contains("hidden"));
+      }
+      assert.equal(el.properties.开关, 0);
+      assert.equal(h.scheduled(), 0);
+      // Confirm that the keyboard listener still deletes an explicitly selected component.
+      app.rails.selection = el.id;
+      h.emit("keydown", { key: "Delete", preventDefault() {} });
+      assert.deepEqual(deleted, [el.id]);
+    }
+  }
+});
+
+test("a wire behind a component does not block taps, and right-click rotates only off the wire", () => {
+  const h = interactionApp("Simple Switch");
+  h.app.raycaster.intersectObjects = () => [{ distance: 3 }];
   h.canvas.emit("pointerdown", h.pointer());
   h.canvas.emit("pointerup", h.pointer());
-  assert.deepEqual(h.app.rails.pendingWire, { id: h.el.id, pinIndex: 0 });
+  assert.equal(h.el.properties.开关, 1);
+  const rotations = [];
+  h.app.rotate = (id) => rotations.push(id);
+  h.app.pick = () => null;
+  h.app.onPointerDown(h.pointer({ button: 2 }));
+  assert.deepEqual(rotations, []);
+  h.app.rails.selection = h.el.id;
+  h.app.raycaster.intersectObjects = () => [];
+  h.app.onPointerDown(h.pointer({ button: 2 }));
+  assert.deepEqual(rotations, [h.el.id]);
+});
+
+test("terminals take priority over wire surfaces and only their red cross disconnects", () => {
+  const h = interactionApp("Logic Input");
+  const pin = h.group.userData.pinMarkers[0];
+  h.app.experiment.addWire(h.el.id, 0, "other", 1, "蓝色导线");
+  h.app.raycaster.intersectObjects = () => [{ distance: 1 }];
+  h.app.pickPin = () => ({ group: h.group, pin });
+  h.app.overCanvas = () => true;
+  h.canvas.emit("pointerdown", h.pointer());
+  h.canvas.emit("pointerup", h.pointer());
+  assert.deepEqual(plain(h.app.rails.pendingWire), { id: h.el.id, pinIndex: 0 });
   assert.equal(h.el.properties.开关, 0);
+  assert.equal(h.app.experiment.wires.length, 1);
+  assert.equal(h.app.ui.removePins.children.length, 2);
+  const cross = h.app.ui.removePins.children[0];
+  cross.emit("pointerdown", h.pointer());
+  cross.emit("click", h.pointer({ detail: 1 }));
+  assert.equal(h.app.experiment.wires.length, 0);
+  assert.equal(h.app.rails.pendingWire, null);
+  h.app.raycaster.intersectObjects = () => [];
   h.app.pickPin = () => null;
   h.app.rails.pendingWire = { id: "other", pinIndex: 0 };
   h.canvas.emit("pointerdown", h.pointer());
   h.canvas.emit("pointerup", h.pointer());
+  assert.equal(h.app.rails.pendingWire, null);
   assert.equal(h.el.properties.开关, 0);
 });
 

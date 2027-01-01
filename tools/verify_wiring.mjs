@@ -53,6 +53,43 @@ async function pending(page) {
 async function wires(page) {
   return page.evaluate(() => window.__app.experiment.wires);
 }
+async function checkWireBody(page, tap, previousId) {
+  const point = await page.evaluate((id) => {
+    const app = window.__app;
+    app.select(id);
+    const [view] = app.wireSystem.views.values();
+    const rect = app.canvas.getBoundingClientRect();
+    // Click the tube itself, not its chord, a terminal, an overlay or empty space.
+    for (const t of [0.5, 0.4, 0.6, 0.3, 0.7]) {
+      const p = view.curve.getPointAt(t).project(app.world.camera);
+      const x = Math.round(rect.left + (p.x + 1) * rect.width / 2);
+      const y = Math.round(rect.top + (1 - p.y) * rect.height / 2);
+      if (document.elementFromPoint(x, y) !== app.canvas || app.pickPin(x, y)) continue;
+      app.setPointer({ clientX: x, clientY: y });
+      if (!app.pick() && app.raycaster.intersectObjects([view.mesh], false).length) {
+        return { x, y, color: view.mesh.material.color.getHex() };
+      }
+    }
+    throw new Error("No exposed wire body found");
+  }, previousId);
+  const before = await wires(page);
+  await tap(point.x, point.y);
+  const state = await page.evaluate(() => {
+    const app = window.__app;
+    const [view] = app.wireSystem.views.values();
+    const panels = [app.ui.inspector, app.ui.componentSummary, app.ui.componentActions, app.ui.wirebar, app.ui.removePins];
+    return {
+      selection: app.rails.selection, wireSelected: !!app.rails.selWire, pending: app.rails.pendingWire,
+      visible: panels.filter((panel) => !panel.classList.contains("hidden")).map((panel) => panel.id),
+      color: view.mesh.material.color.getHex(), emissive: view.mesh.material.emissive.getHex(),
+    };
+  });
+  assert.deepEqual(state, { selection: null, wireSelected: false, pending: null, visible: [], color: point.color, emissive: 0 });
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("Backspace");
+  assert.deepEqual(await wires(page), before, "Wire taps cannot enable keyboard deletion");
+  assert.ok(await page.evaluate((id) => !!window.__app.experiment.getElement(id), previousId), "Previous component must survive");
+}
 try {
   for (const touch of [false, true]) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, hasTouch: touch });
@@ -74,8 +111,10 @@ try {
     assert.equal(wire.sourcePin, 1);
     assert.equal(wire.target, ids.resistor);
     assert.equal(wire.targetPin, 0);
+    assert.equal(wire.colorName, "蓝色导线");
     assert.equal(await pending(page), null);
     assert.equal(await page.evaluate(() => window.__app.wireSystem.views.size), 1);
+    await checkWireBody(page, tap, ids.branch);
     await clickPin(page, tap, ids.battery, 0);
     await clickPin(page, tap, ids.resistor, 1);
     assert.equal((await wires(page)).length, 2, "Both pairs should connect through user clicks");
@@ -84,15 +123,18 @@ try {
       app.simulate(false);
       return Math.abs(app.experiment.elements[0].statistics.电流);
     });
-    assert.ok(Math.abs(current - 0.03) < 0.001, `Clicked circuit should conduct 0.03A, got ${current}`);
+    assert.ok(Math.abs(current - 1 / 7) < 0.001, `Clicked circuit should conduct 1/7A, got ${current}`);
     await clickPin(page, tap, ids.battery, 1);
     assert.equal(await page.locator(".wire-remove-pin").count(), 2, "A connected terminal displays red crosses at both endpoints");
     await tap(640, 190);
     assert.equal(await page.locator("#wire-remove-pins").isVisible(), false, "Blank click exits disconnect mode");
     assert.equal((await wires(page)).length, 2);
+    const [, otherWire] = await wires(page);
     await clickPin(page, tap, ids.battery, 1);
-    await page.locator(`.wire-remove-pin[data-pin="${ids.battery}:1"]`).click();
-    assert.equal((await wires(page)).length, 1, "Clicking the red cross removes only its wire");
+    const cross = page.locator(`.wire-remove-pin[data-pin="${ids.battery}:1"]`);
+    if (touch) await cross.tap();
+    else await cross.click();
+    assert.deepEqual(await wires(page), [otherWire], "Only the wire at the tapped red cross is removed");
     await clickPin(page, tap, ids.battery, 1);
     assert.deepEqual(await pending(page), { id: ids.battery, pinIndex: 1 }, "A disconnected terminal can begin a new wire");
     await page.keyboard.press("Escape");
@@ -106,7 +148,9 @@ try {
       await page.mouse.move(start.x, start.y);
       await page.mouse.down();
       await page.mouse.move(end.x, end.y, { steps: 8 });
+      assert.equal(await page.evaluate(() => window.__app._wirePreview?.visible), true, "Dragging shows a loose wire preview");
       await page.mouse.up();
+      assert.equal(await page.evaluate(() => window.__app._wirePreview === null), true, "Connecting clears the preview");
       assert.equal((await wires(page)).length, 2, "Drag-to-connect remains supported");
       assert.equal(await pending(page), null);
       const junction = await pin(page, ids.battery, 1), branch = await pin(page, ids.branch, 0);

@@ -59,7 +59,7 @@ const runScene = async (cfg) => {
 // ① 电流档（模式 6）：bat.0(+)→表Pin1(0)；表Pin2(1)→res.0；res.1→bat.1(-)
 const scA = await runScene({
   elements: [
-    { key: "bat", modelId: "Battery Source", x: -0.35, z: 0, props: { 电压: 3 } },
+    { key: "bat", modelId: "Battery Source", x: -0.35, z: 0, props: { 电压: 3, 内阻: 0 } },
     { key: "res", modelId: "Resistor", x: 0.0, z: 0.2, props: { 电阻: 100 } },
     { key: "mm", modelId: "Multimeter", x: 0.35, z: -0.05, props: { 状态: 6 } },
   ],
@@ -73,7 +73,7 @@ const scA = await runScene({
 // ② 电压档（模式 15）：表并联在 100Ω（跨 3V 电池）两端
 const scB = await runScene({
   elements: [
-    { key: "bat", modelId: "Battery Source", x: -0.35, z: 0, props: { 电压: 3 } },
+    { key: "bat", modelId: "Battery Source", x: -0.35, z: 0, props: { 电压: 3, 内阻: 0 } },
     { key: "res", modelId: "Resistor", x: 0.0, z: 0.2, props: { 电阻: 100 } },
     { key: "mm", modelId: "Multimeter", x: 0.35, z: -0.05, props: { 状态: 15 } },
   ],
