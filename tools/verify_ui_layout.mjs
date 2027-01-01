@@ -17,7 +17,6 @@ if (process.env.CI) page.setDefaultTimeout(90_000);
 page.on("pageerror", (error) => errors.push(error.message));
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1, `${actual} != ${expected}`);
 const visible = (selector) => page.locator(selector).isVisible();
-const screenshot = (name) => page.screenshot({ path: `${output}/${name}.png` });
 const exact = (name) => ({ name, exact: true });
 const showDetails = () => page.locator("#component-summary").getByRole("button", exact("详细")).click();
 const switchButton = (action) => page.locator(`#component-actions [data-interaction="${action}"]`);
@@ -26,6 +25,38 @@ try {
   await page.waitForFunction(() => !!window.__app, null, { timeout: 120000 });
   await page.evaluate(() => { window.__app.ui.enablePaletteThumbnails = () => {}; });
   await page.waitForFunction(() => window.__app?.firstFrameMs && !document.getElementById("loading"), null, { timeout: 120000 });
+  // SwiftShader otherwise redraws the room and its shadow map on every idle
+  // frame while Playwright waits for DOM actions. Keep the real animation loop
+  // (simulation, chart, labels, transforms) and draw at visual checkpoints.
+  const frames = await page.evaluateHandle(() => {
+    const { renderer, scene, camera } = window.__app.world;
+    const render = renderer.render.bind(renderer);
+    let live = false, draws = 0, idle = 0;
+    renderer.render = (target, view) => {
+      if (live || target !== scene || view !== camera) {
+        draws++;
+        return render(target, view);
+      }
+      // Three normally updates these during render, including for picking.
+      scene.updateMatrixWorld();
+      camera.updateMatrixWorld();
+      idle++;
+    };
+    return {
+      async draw() {
+        await new Promise(requestAnimationFrame);
+        render(scene, camera);
+        draws++;
+      },
+      setLive(value) { live = value; },
+      stats() { return { draws, idle }; },
+    };
+  });
+  const draw = () => frames.evaluate((f) => f.draw());
+  const screenshot = async (name) => {
+    await draw();
+    await page.screenshot({ path: `${output}/${name}.png` });
+  };
   const pause = page.locator("#btn-pause");
   assert.equal(await pause.getAttribute("aria-label"), "开始仿真");
   await pause.click();
@@ -68,7 +99,7 @@ try {
   near(menu.x, 907.52); near(menu.height, 800);
   const movedAdd = await page.locator("#btn-add").boundingBox();
   near(movedAdd.x, 827.52);
-  await page.waitForTimeout(250);
+  await page.locator("#palette").evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
   await screenshot("menu");
   await page.click("#btn-speed");
   assert.equal(await visible("#more-menu"), true);
@@ -91,6 +122,7 @@ try {
   const elementId = await page.evaluate(() => window.__app.experiment.elements[0].id);
   // Placement adds the element before its GLB loads; let commitPlacing select it.
   await page.waitForFunction((id) => window.__app.elementObjects.has(id) && window.__app.rails.selection === id, elementId);
+  await draw();
   assert.equal(await visible("#component-summary"), true);
   assert.equal(await visible("#inspector"), false);
   assert.equal(await visible(".component-actions"), true);
@@ -169,7 +201,9 @@ try {
     return { current: Math.abs(battery.statistics.电流), voltage: battery.properties.电压,
       wireCount: app.experiment.wires.length, cellVisible: app.elementObjects.get(id).getObjectByName("Battery").visible };
   }, elementId);
+  await draw();
   await batteryAction.click();
+  await draw();
   assert.deepEqual(await batteryState(), { current: 0, voltage: 3, wireCount: 2, cellVisible: false });
   await page.locator("#component-summary").getByRole("button", exact("详细")).click();
   await page.locator(".row.editable").filter({ hasText: "拔出" }).click();
@@ -179,6 +213,7 @@ try {
   assert.equal(await page.evaluate((id) => window.__app.elementObjects.get(id).getObjectByName("Battery").visible, elementId), true);
   await page.click("#inspector-close");
   const restored = await batteryState();
+  await draw();
   assert.ok(restored.cellVisible && Math.abs(restored.current - 0.03) < 0.001);
 
   const documentBeforeReload = await page.evaluate(() => window.__app.experiment.toPlsave());
@@ -219,7 +254,10 @@ try {
   assert.equal(await visible("#save-dialog"), true);
   assert.ok((await page.locator(".save-card").boundingBox()).width <= 420);
   await page.locator("#save-name").fill("本地测试电路");
+  // saveToLocal renders synchronously and copies the canvas in the submit handler.
+  await frames.evaluate((f) => f.setLive(true));
   await page.locator('#save-form button[type="submit"]').click();
+  await frames.evaluate((f) => f.setLive(false));
   assert.equal(await visible("#save-dialog"), false);
   await page.click("#btn-more");
   await page.click('[data-act="works"]');
@@ -236,13 +274,12 @@ try {
     app.reset();
     app.resetView();
     app.ui.setPaletteOpen(false);
-    const result = {};
-    for (const [model, x, z] of [["Simple Switch", 0, -0.08], ["SPDT Switch", 0.25, 0.05],
+    const parts = [["Simple Switch", 0, -0.08], ["SPDT Switch", 0.25, 0.05],
       ["DPDT Switch", -0.25, 0.05], ["Push Switch", -0.16, -0.15],
-      ["Logic Input", 0.1, 0.18], ["Logic Output", -0.1, 0.18], ["Multimeter", 0.22, -0.13]]) {
-      const element = await app.addPart(model, x, z);
-      result[model] = element.id;
-    }
+      ["Logic Input", 0.1, 0.18], ["Logic Output", -0.1, 0.18], ["Multimeter", 0.22, -0.13]];
+    // Start the independent GLB requests together in this page, in document order.
+    const elements = await Promise.all(parts.map(([model, x, z]) => app.addPart(model, x, z)));
+    const result = Object.fromEntries(elements.map((el) => [el.modelId, el.id]));
     app.experiment.getElement(result.Multimeter).properties.状态 = 15;
     app.experiment.addWire(result["Logic Input"], 0, result["Logic Output"], 0, "蓝色导线");
     app.syncWires();
@@ -252,6 +289,8 @@ try {
   const select = (name) => page.evaluate((id) => window.__app.select(id), ids[name]);
   await select("Simple Switch");
   await screenshot("component-summary");
+  // The remaining checks exercise moving switches and live instrument displays.
+  await frames.evaluate((f) => f.setLive(true));
   for (const model of ["SPDT Switch", "DPDT Switch"]) {
     await select(model);
     await switchButton("left").click();
@@ -295,6 +334,8 @@ try {
   assert.equal(await page.locator('[data-property="屏显读数"] .stat').textContent(), "—");
   assert.equal(await label(ids["Simple Switch"]).count(), 0, "Ordinary components must not show floating measurements");
   console.log("PASS live logic screens, multimeter readout and editable switch settings");
+  const { draws, idle } = await frames.evaluate((f) => f.stats());
+  console.log(`Layout rendering after startup: ${draws} draws, ${idle} idle redraws avoided`);
   if (process.env.REQUIRE_WEBGL === "1") {
     assert.equal(await page.evaluate(() => window.__app.world.renderer.getContext().isContextLost()), false, "Visual artifacts require a functioning WebGL context");
   }
