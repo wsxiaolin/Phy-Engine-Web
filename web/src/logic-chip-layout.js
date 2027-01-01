@@ -21,7 +21,7 @@ const layouts = {
 // Generated silk is already upright from the default camera (-Z), unlike
 // imported models. Keep its numbered sockets in that same local frame.
 export function placementRotation(modelId) {
-  return Object.hasOwn(layouts, modelId) ? 0 : Math.PI;
+  return Object.hasOwn(layouts, modelId) || modelId === 'Logic Input' || modelId === 'Logic Output' ? 0 : Math.PI;
 }
 
 export const LOGIC_TRAY_ORDER = [

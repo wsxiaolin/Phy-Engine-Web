@@ -689,16 +689,6 @@ body.side-open #app {
   box-shadow: 0 2px 8px rgba(38, 60, 94, 0.12);
 }
 
-.label.logic-screen {
-  transform: translate(-50%, -50%);
-  border: 0;
-  border-radius: 1px;
-  padding: 0 2px;
-  background: #a3a49b;
-  color: #252621;
-  box-shadow: none;
-  font: 700 clamp(6px, 0.72vw, 12px)/1 monospace;
-}
 .label.meter-screen { background: #b4c7a7; color: #212d1e; border-radius: 3px; font-family: monospace; }
 
 /* 社区实验信息条（对应客户端 Region Information） */

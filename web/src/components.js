@@ -1,3 +1,4 @@
+import { alignIndicator, attachIndicator } from "./logic-indicator.js";
 import { chipBoardPins } from "./logic-chip-layout.js";
 import { detailLogicChip } from "./logic-chip-model.js";
 import * as THREE from "three";
@@ -28,6 +29,7 @@ async function template(modelId) {
     // set on a board with authored terminals (including both byte boards).
     const chipPins = entry.pins?.length ? null : chipBoardPins(modelId, chipSpec(modelId));
     if (chipPins || modelId === "Schmitt Trigger") detailLogicChip(src, entry.FriendlyName, chipPins);
+    if (modelId === "Logic Input" || modelId === "Logic Output") alignIndicator(src, modelId === "Logic Input");
     templateCache.set(modelId, src);
     notifyPortalResourceProgress("component", "ready", undefined, generation);
     return src;
@@ -44,16 +46,16 @@ function pinLight(opacity) {
   canvas.width = canvas.height = 64;
   const ctx = canvas.getContext('2d');
   const gradient = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
-  gradient.addColorStop(0, '#fff591');
-  gradient.addColorStop(0.48, '#ffe351d0');
+  gradient.addColorStop(0, '#ffda32');
+  gradient.addColorStop(0.48, '#ffd02c9a');
   gradient.addColorStop(1, '#ffcf2200');
   ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, 64, 64);
   return new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), opacity,
-    depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false });
+    depthWrite: false, blending: THREE.NormalBlending, toneMapped: false });
 }
-const pinMatIdle = pinLight(0.58);
-const pinMatHot = pinLight(0.95);
+const pinMatIdle = pinLight(0.32);
+const pinMatHot = pinLight(0.49);
 
 // 接线柱来源二选一（2026-10-21 起默认 GLB 网格）：
 // - GLB 内置 FBX pin 网格（提取器 KEEP_PIN_MESHES=1 + 基础件.FBX Geometric
@@ -111,6 +113,7 @@ export async function createComponent(modelId, { pickable = true } = {}) {
   // （Unity 里元件根节点 y=桌面高度、模型自根向上长、旋转绕根）。
   // 引线端点用 catalog 的 pin 数据（与 GLB 节点矩阵同源，tools/fix_pins.py）。
   group.add(clone);
+  if (modelId === "Logic Input" || modelId === "Logic Output") attachIndicator(group, modelId === "Logic Input");
 
   const pins = pinsOf(modelId);
   if (pins.length) {

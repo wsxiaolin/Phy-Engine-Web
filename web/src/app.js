@@ -907,7 +907,7 @@ export class App {
     const dragged = press.moved || movedPastWireTap(press, e);
     // The wire palette slides in after pointerdown. It must not swallow a
     // captured drag to a terminal that was visible when the gesture began.
-    const onTarget = dragged ? this.pointerInsideCanvas(e.clientX, e.clientY) : this.overCanvas(e.clientX, e.clientY);
+    const onTarget = dragged || press.first ? this.pointerInsideCanvas(e.clientX, e.clientY) : this.overCanvas(e.clientX, e.clientY);
     const hit = e.button === 0 && !this._activePtrs.size && onTarget && this.pickPin(e.clientX, e.clientY);
     // 只能从起点拖出；轻点则必须在按下的同一端子上松手。
     if (!hit || (dragged ? !press.fromSource : hit.pin !== press.pin)) {
@@ -1028,16 +1028,11 @@ export class App {
   async instantiate(el, preparedGroup) {
     const group = preparedGroup || await createComponent(el.modelId);
     group.userData.elementId = el.id;
-    if (["Logic Input", "Logic Output"].includes(el.modelId)) {
-      const object = group.getObjectByName("LED屏幕");
-      if (object?.isMesh) {
-        object.geometry.computeBoundingBox();
-        group.userData.logicScreen = { object, center: object.geometry.boundingBox.getCenter(new THREE.Vector3()) };
-      }
-    }
     group.position.set(el.position.x, el.position.y, el.position.z);
     group.rotation.y = el.rotY || 0;
     this.world.scene.add(group);
+    // Picking and socket bounds may be queried before the first render.
+    group.updateWorldMatrix(true, true);
     this.elementObjects.set(el.id, group);
     this.syncBattery(el, group);
     this.syncPole(el, group);
@@ -1264,7 +1259,7 @@ export class App {
   // Logic Input: LEDGreen.Render(开关)——开关=1 绿光亮；Logic Output:
   // LEDRed.Render(状态)——状态 H 红光亮。LightColor 取自 prefab 序列化值
   // （绿 0.122/0.490/0，红 0.8/0.133/0）。OFF: 主体贴 LightColor 无自发光；
-  // ON: _Illumin≤0.75 自发光 + 光晕点光（intensity=Luminosity*2）。
+  // 灯珠自发光，局部柔光不照亮相邻导线。
   syncLED(el, group) {
     const g = group || this.elementObjects.get(el.id);
     if (!g) return;
@@ -1346,27 +1341,7 @@ export class App {
     // Logic Input's checked-in GLB currently has only the OFF button mesh.
     // Do not hide it when switching high; only toggle when both poses exist.
     if (input) setPosePairVisibility(g, "按钮-开", "按钮-关", on);
-    // LightHalo 光晕（Luminosity=1 → intensity 2；m_Range=0.05，
-    // 位置=GLB「Point Light」节点世界位，即 Unity LightHalo 局部 (5,0,0)）
-    let halo = g.userData.ledHalo;
-    if (on) {
-      if (!halo) {
-        halo = new THREE.PointLight(color.clone(), 2, 0.05, 2);
-        g.userData.ledHalo = halo;
-        g.add(halo);
-      }
-      const src = g.getObjectByName("Point Light") || mainNode;
-      if (src) {
-        const v = new THREE.Vector3();
-        src.getWorldPosition(v);
-        g.worldToLocal(v);
-        halo.position.copy(v);
-      }
-      halo.color.copy(color);
-      halo.intensity = 2;
-    } else if (halo) {
-      halo.intensity = 0;
-    }
+    g.userData.logicScreen?.set(on);
   }
 
   // Programmatic placement (also used by tests).
@@ -1511,7 +1486,7 @@ export class App {
       this.autosave();
     }, "component-action-lock");
     lock.dataset.locked = String(locked);
-    action("翻转方向", `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V5h9v14ZM12 5v14h9V5Z" fill="currentColor" fill-rule="evenodd"/></svg>`, () => this.rotateBy(el.id, Math.PI));
+    action("翻转方向", `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 2 19h7zM15 5l7 14h-7zM12 3v3m0 4v4m0 4v3" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/></svg>`, () => this.rotateBy(el.id, Math.PI));
     const interactionIcon = (kind) => {
       if (kind === "hold") return `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/></svg>`;
       return `<svg viewBox="0 0 24 24" aria-hidden="true"><g ${kind === "left" ? 'transform="translate(24 0) scale(-1 1)"' : ""} fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M2 17h20M6 14v3m12-3v3"/><path class="lever-open" d="m6 14 13-7"/><path class="lever-closed" d="M6 14h12"/></g></svg>`;
@@ -2411,14 +2386,8 @@ export class App {
       if (!group) continue;
       this.syncLED(el, group);
       const stats = el.statistics || {};
-      const screen = group.userData.logicScreen;
       let text, world, kind;
-      if (screen) {
-        const high = el.modelId === "Logic Input" ? switchState(el) : Number(stats.状态 ?? el.properties.状态);
-        text = high ? "HIGH" : "LOW";
-        world = screen.object.localToWorld(screen.center.clone());
-        kind = "logic-screen";
-      } else if (el.modelId === "Multimeter") {
+      if (el.modelId === "Multimeter") {
         // Its GLB has no separate display mesh; keep the digital readout available.
         text = multimeterDisplay(el, stats);
         kind = "meter-screen";
