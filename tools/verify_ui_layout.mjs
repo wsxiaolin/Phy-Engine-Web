@@ -133,19 +133,21 @@ try {
   assert.equal(await page.evaluate((id) => JSON.parse(window.__app.experiment.toPlsave().Experiment.StatusSave).Elements.find((item) => item.Identifier === id).IsLocked, elementId), true);
   await page.locator('.component-actions button[title="解锁位置"]').click();
   assert.equal(await page.evaluate((id) => window.__app.experiment.getElement(id).locked, elementId), false);
-  await page.locator("#component-summary").getByRole("button", { name: "详细" }).click();
-  assert.equal(await visible("#component-summary"), false);
-  assert.equal(await visible("#inspector"), true);
   const rotationBefore = await page.evaluate((id) => window.__app.experiment.getElement(id).rotY || 0, elementId);
-  await page.locator("#inspector .insp-actions").getByRole("button", { name: "旋转", exact: true }).click();
+  await page.locator("#component-actions").getByRole("button", exact("翻转方向")).click();
   const rotationAfter = await page.evaluate((id) => ({
     model: window.__app.experiment.getElement(id).rotY,
     mesh: window.__app.elementObjects.get(id).rotation.y,
   }), elementId);
-  assert.ok(Math.abs(rotationAfter.model - rotationBefore - Math.PI / 2) < 1e-6);
+  assert.ok(Math.abs(Math.abs(rotationAfter.model - rotationBefore) - Math.PI) < 1e-6);
   assert.ok(Math.abs(rotationAfter.mesh - rotationAfter.model) < 1e-6);
-  assert.equal((await page.locator('.row[data-property="角度 Y"] .stat').textContent()).trim(), `${(rotationAfter.model * 180 / Math.PI).toFixed(1)} °`);
-  assert.equal(await visible("#inspector"), true, "Rotation keeps details open");
+  await showDetails();
+  assert.equal(await visible("#component-summary"), false);
+  assert.equal(await visible("#inspector"), true);
+  assert.deepEqual(await page.locator("#inspector .insp-actions button").allTextContents(), ["删除"]);
+  const angleZ = parseFloat(await page.locator('.row[data-property="角度 Z"] .stat').textContent());
+  const degrees = ((rotationAfter.model * 180 / Math.PI) % 360 + 360) % 360;
+  assert.ok(Math.abs(angleZ - degrees) <= 0.01, `Expected Z angle ${degrees}°, got ${angleZ}°`);
   assert.equal(await visible(".component-actions"), false, "The brown toolbar is hidden while details are open");
   await page.locator(".stat-chart").first().click();
   assert.equal(await visible("#chart-panel"), true);
@@ -171,6 +173,29 @@ try {
   await page.click("#chart-close");
   assert.equal(await visible("#chart-panel"), false);
   console.log("PASS real component placement, inspector, live chart, logarithmic slider and validated keyboard input");
+
+  const positionLock = page.locator("#inspector .insp-position-lock");
+  const editableX = page.locator('#inspector .row.editable[data-property="位置 X"]');
+  assert.equal(await positionLock.textContent(), "固定位置后编辑");
+  assert.equal(await editableX.count(), 0);
+  await positionLock.click();
+  assert.equal(await positionLock.textContent(), "解锁位置");
+  const targetX = parseFloat(await editableX.locator(".stat").textContent()) === -0.12 ? 0.21 : -0.12;
+  await editableX.click();
+  await page.locator('#value-dialog .vdlg-tab[data-mode="keyboard"]').click();
+  await page.locator("#vdlg-input").fill(String(targetX));
+  await page.click("#vdlg-close");
+  const moved = await page.evaluate((id) => {
+    const app = window.__app, el = app.experiment.getElement(id);
+    return { locked: el.locked, model: el.position.x, mesh: app.elementObjects.get(id).position.x };
+  }, elementId);
+  assert.deepEqual(moved, { locked: true, model: targetX, mesh: targetX });
+  assert.equal(parseFloat(await editableX.locator(".stat").textContent()), targetX);
+  await positionLock.click();
+  assert.equal(await page.evaluate((id) => window.__app.experiment.getElement(id).locked, elementId), false);
+  assert.equal(await editableX.count(), 0);
+  assert.equal(await visible('#inspector .row.editable[data-property="角度 Z"]'), true);
+  console.log("PASS inspector lock, position X edit and unlock with rotation still available");
 
   const result = await page.evaluate(async (id) => {
     const app = window.__app;

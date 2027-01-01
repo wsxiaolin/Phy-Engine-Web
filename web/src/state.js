@@ -79,6 +79,16 @@ export class Experiment {
   constructor() {
     this.elements = [];
     this.wires = [];
+    this.webTableY = null;
+  }
+
+  // Native/old saves use other origins, even when Position.y is nonzero.
+  // Only a marked Web save can restore an absolute world height.
+  useWebTable(tableY) {
+    for (const el of this.elements) {
+      if (this.webTableY === null || !Number.isFinite(el.position.y)) el.position.y = tableY;
+    }
+    this.webTableY = tableY;
   }
 
   clear() {
@@ -86,13 +96,16 @@ export class Experiment {
     this.wires = [];
   }
 
-  addElement({ modelId, label, position, rotY = placementRotation(modelId), properties = {}, statistics = {}, identifier = null, broken = false, locked = false }) {
+  addElement({ modelId, label, position, rotX = 0, rotY = placementRotation(modelId), rotZ = 0,
+    properties = {}, statistics = {}, identifier = null, broken = false, locked = false }) {
     const el = {
       id: identifier || newId(modelId),
       modelId,
       label,
       position: { ...position },
+      rotX,
       rotY,
+      rotZ,
       properties,
       statistics: { ...statistics },
       broken,
@@ -133,11 +146,17 @@ export class Experiment {
   // Unity 2.0 / the engine produce: root { Type, ID, Experiment{...Version 2404,
   // Paused, ...}, Summary{...}, CreationDate, Speed*, CameraSnapshot, Plots... }.
   // 注意：.plsave 的 Rotation 是【角度】（Unity 约定，引擎默认值 "0,180,0"），
-  // 前端内部 rotY 用弧度，此处转换。
+  // 前端内部三轴均为弧度；存档按世界 X,Y,Z 排列，不交换详情面板的轴。
   // 引擎 experiment::create(circuit) 相机默认（physicslab.h:778-782）：
   // Mode 0 / Distance 2.7 / VisionCenter {0,-0.45,1.08} / TargetRotation {50,0,0}。
   toPlsave(camera = { Mode: 0, Distance: 2.7, VisionCenter: "0,-0.45,1.08", TargetRotation: "50,0,0" }, { includeTransient = false } = {}) {
     const deg = (rad) => +((rad * 180) / Math.PI).toFixed(4);
+    const savedProperties = (el) => {
+      const props = interactionProperties(el, includeTransient);
+      // Mirror an imported Unity lock only in the save, not in the live solver key.
+      if (!includeTransient && Object.hasOwn(props, "锁定")) return { ...props, 锁定: el.locked ? 1 : 0 };
+      return props;
+    };
     const StatusSave = {
       SimulationSpeed: 1,
       Elements: this.elements.map((e) => ({
@@ -145,8 +164,8 @@ export class Experiment {
         Identifier: e.id,
         Label: e.label,
         Position: `${e.position.x},${e.position.y},${e.position.z}`,
-        Rotation: `0,${deg(e.rotY || 0)},0`,
-        Properties: interactionProperties(e, includeTransient),
+        Rotation: `${deg(e.rotX || 0)},${deg(e.rotY || 0)},${deg(e.rotZ || 0)}`,
+        Properties: savedProperties(e),
         Statistics: e.statistics,
         IsBroken: e.broken,
         // 引擎 element 构造器同款字段（physicslab.h element::create 数据模板），
@@ -165,6 +184,12 @@ export class Experiment {
         ColorName: w.colorName ?? "蓝色导线",
       })),
     };
+    // Keep desktop-only saves and transient engine payloads native. The marker
+    // lives with Elements so it also survives a flat/community re-envelope.
+    if (!includeTransient && Number.isFinite(this.webTableY) &&
+        this.elements.some((el) => Number.isFinite(el.position.y) && el.position.y !== this.webTableY)) {
+      StatusSave.WebWorldYV1 = this.webTableY;
+    }
     // 引擎 to_plsav_json_ec 同款：Experiment.CreationDate 与 Summary.CreationDate 均写毫秒
     const creationDate = Date.now();
     return {
@@ -252,23 +277,26 @@ export class Experiment {
     let status = experiment.StatusSave;
     if (typeof status === "string") status = JSON.parse(status || "{}");
     status = status || {};
+    if (Number.isFinite(status.WebWorldYV1)) exp.webTableY = status.WebWorldYV1;
     const rawElements = Array.isArray(status.Elements)
       ? status.Elements
       : Object.values(status.Elements || {});
     for (const e of rawElements) {
       const [x, y, z] = (e.Position || "0,0,0").split(",").map(Number);
-      // .plsave Rotation 是角度，前端内部弧度
-      const rotDeg = Number(((e.Rotation || "0,0,0").split(",")[1]) || 0);
+      const [rotX = 0, rotY = 0, rotZ = 0] = (e.Rotation || "").split(",").map((value) => {
+        const radians = Number(value) * (Math.PI / 180);
+        return Number.isFinite(radians) ? radians : 0;
+      });
       exp.addElement({
         modelId: e.ModelID,
         label: e.Label || e.ModelID,
         position: { x, y, z },
-        rotY: (rotDeg * Math.PI) / 180,
+        rotX, rotY, rotZ,
         properties: e.Properties || {},
         statistics: e.Statistics || {},
         identifier: e.Identifier,
         broken: !!e.IsBroken,
-        locked: !!e.IsLocked,
+        locked: e.IsLocked === undefined ? Number(e.Properties?.锁定) === 1 : !!e.IsLocked,
       });
     }
     for (const w of status.Wires || []) {

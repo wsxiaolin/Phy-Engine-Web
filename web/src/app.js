@@ -30,6 +30,30 @@ const movedPastWireTap = (press, e) => e.pointerType === "touch"
   ? Math.hypot(e.clientX - press.px, e.clientY - press.py) > 8
   : movedPastTap(press, e);
 
+// The inspector calls the table plane X/Y and the height above it Z.
+// Keep the scene and .plsave axes untouched; only the editor maps them.
+const POSE_FIELDS = [
+  { label: "位置 X", axis: "x", min: -TABLE_HALF_X, max: TABLE_HALF_X },
+  { label: "位置 Y", axis: "z", min: -TABLE_HALF_Z, max: TABLE_HALF_Z },
+  // Allow one table height either way, down to the floor.
+  { label: "位置 Z", axis: "y", offset: TABLE_Y, min: -TABLE_Y, max: TABLE_Y },
+  { label: "角度 X", rotation: "rotX" },
+  { label: "角度 Y", rotation: "rotZ" },
+  { label: "角度 Z", rotation: "rotY" },
+];
+
+function poseValue(el, { axis, offset = 0, rotation }) {
+  if (axis) return Number((el.position[axis] - offset).toFixed(2));
+  const degrees = ((el[rotation] || 0) * 180 / Math.PI) % 360;
+  return Number((degrees < 0 ? degrees + 360 : degrees).toFixed(2)) % 360;
+}
+
+function applyElementTransform(el, group) {
+  group.position.set(el.position.x, el.position.y, el.position.z);
+  // Unity Quaternion.Euler applies Z, X, Y, i.e. Three's intrinsic YXZ.
+  group.rotation.set(el.rotX || 0, el.rotY || 0, el.rotZ || 0, "YXZ");
+}
+
 // Units and limits shared by the inspector and value dialog.
 const PROP_UNIT = {
   直流电压: "V", 交流电压: "V", 最大电压: "V", 熔断电流: "A", 示数: "Wh",
@@ -124,6 +148,7 @@ export class App {
       }
     };
     this.experiment = new Experiment();
+    this.experiment.useWebTable(TABLE_Y);
     this.engine = new Engine();
     this.rails = { mode: "idle", selection: null, placing: null, dragging: null, pendingWire: null };
     this.elementObjects = new Map();
@@ -392,7 +417,6 @@ export class App {
       if (e.key === "Escape") {
         if (this.rails.pendingWire || this.rails.wireDeleteSelection) {
           this.cancelWire();
-          this.ui.toast("已取消接线");
         } else if (this.rails.placing) {
           this.cancelPlacing();
         }
@@ -701,8 +725,9 @@ export class App {
     this.raycaster.setFromCamera(this.pointer, this.world.camera);
   }
 
-  planePoint() {
+  planePoint(height = TABLE_Y) {
     const p = new THREE.Vector3();
+    this.plane.constant = -height;
     return this.raycaster.ray.intersectPlane(this.plane, p) ? p : null;
   }
 
@@ -803,7 +828,6 @@ export class App {
       // 线身按空白处理，取消接线时也清掉旧选择，避免随后误删元件。
       if (onWire) this.select(null);
       else this.cancelWire();
-      if (pending) this.ui.toast("已取消接线");
       return pending;
     }
 
@@ -857,7 +881,7 @@ export class App {
       if (e.pointerId !== d.pointerId) return;
       const el = this.experiment.getElement(d.id);
       if (el?.locked) { this.finishComponentPointer(e, true); return; }
-      const pt = this.planePoint();
+      const pt = this.planePoint(el?.position.y);
       if (el && pt) {
         if (!d.moved) {
           // 拖拽启动阈值：按下后位移 >3px 才算拖，轻微手抖不挪元件
@@ -871,7 +895,7 @@ export class App {
         el.position.x = x;
         el.position.z = z;
         const g = this.elementObjects.get(el.id);
-        g.position.set(x, TABLE_Y, z);
+        g.position.set(x, el.position.y, z);
         this.syncWires();
       }
       return;
@@ -934,7 +958,10 @@ export class App {
     const element = this.experiment.getElement(gesture.id);
     if (!element || element.locked) return;
     if (event && movedPastTap(this._dragStart, event)) gesture.moved = true;
-    if (gesture.moved) this.scheduleSimulate();
+    if (gesture.moved) {
+      if (this.rails.selection === element.id && !this.ui.inspector.classList.contains("hidden")) this.showInspector(element);
+      this.scheduleSimulate();
+    }
     if (cancelled || !event || !this.pointerInsideCanvas(event.clientX, event.clientY)) return;
     if (pointerReleaseAction(gesture) === "tap") this.toggleInteractive(gesture.id, "tap");
   }
@@ -1030,8 +1057,7 @@ export class App {
   async instantiate(el, preparedGroup) {
     const group = preparedGroup || await createComponent(el.modelId);
     group.userData.elementId = el.id;
-    group.position.set(el.position.x, el.position.y, el.position.z);
-    group.rotation.y = el.rotY || 0;
+    applyElementTransform(el, group);
     this.world.scene.add(group);
     syncComponentPose(el, group);
     // Picking and socket bounds may be queried before the first render.
@@ -1468,6 +1494,24 @@ export class App {
     return true;
   }
 
+  isSelectedElement(el) {
+    return this.rails.selection === el.id && this.experiment.getElement(el.id) === el;
+  }
+
+  setPositionLocked(el, locked) {
+    if (!this.isSelectedElement(el) || !!el.locked === locked) return;
+    if (this._vdialog?.el === el) this.closeValueDialog();
+    el.locked = locked;
+    const details = !this.ui.inspector.classList.contains("hidden");
+    if (details) this.showInspector(el);
+    this.showComponentSummary(el);
+    const button = details ? this.ui.inspRows.querySelector(".insp-position-lock")
+      : this.ui.componentActions.querySelector(".component-action-lock");
+    button?.focus({ preventScroll: true });
+    this.ui.toast(locked ? "元件位置已固定" : "元件位置已解锁");
+    this.autosave();
+  }
+
   showComponentSummary(el) {
     const group = this.elementObjects.get(el.id);
     if (!group) return;
@@ -1492,14 +1536,8 @@ export class App {
     const lockIcon = locked
       ? `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="16" r="1.2" fill="currentColor"/></svg>`
       : `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 11V8a4 4 0 0 1 7-2.2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="16" r="1.2" fill="currentColor"/></svg>`;
-    const lock = action(locked ? "解锁位置" : "固定位置", lockIcon, () => {
-      el.locked = !el.locked;
-      if (!this.ui.inspector.classList.contains("hidden")) this.showInspector(el);
-      this.showComponentSummary(el);
-      this.ui.toast(el.locked ? "元件位置已固定" : "元件位置已解锁");
-      this.ui.componentActions.querySelector(".component-action-lock")?.focus();
-      this.autosave();
-    }, "component-action-lock");
+    const lock = action(locked ? "解锁位置" : "固定位置", lockIcon,
+      () => this.setPositionLocked(el, !locked), "component-action-lock");
     lock.dataset.locked = String(locked);
     action("翻转方向", `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 2 19h7zM15 5l7 14h-7zM12 3v3m0 4v4m0 4v3" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/></svg>`, () => this.rotateBy(el.id, Math.PI));
     const interactionIcon = (kind) => {
@@ -1644,6 +1682,7 @@ export class App {
       }
     }
     for (const [k, v] of Object.entries(props)) {
+      if (k === "锁定") continue; // Legacy saves: use the same lock as the toolbar.
       if (el.modelId === "8bit Display" && k === "状态") {
         const mode = Number(v);
         propRows.push({
@@ -1709,22 +1748,23 @@ export class App {
       rows.push(...propRows);
     }
 
-    // 空间位置（只读）
-    const deg = ((el.rotY || 0) * 180) / Math.PI;
+    const locked = !!el.locked;
     rows.push({ type: "section", label: "空间位置" });
-    rows.push({ type: "stat", label: "位置 X", value: el.position.x.toFixed(2) });
-    rows.push({ type: "stat", label: "位置 Y", value: (el.position.y - TABLE_Y).toFixed(2) });
-    rows.push({ type: "stat", label: "位置 Z", value: el.position.z.toFixed(2) });
-    rows.push({ type: "stat", label: "角度 X", value: "0.0 °" });
-    rows.push({ type: "stat", label: "角度 Y", value: `${deg.toFixed(1)} °` });
+    rows.push({ type: "position-lock", label: locked ? "解锁位置" : "固定位置后编辑",
+      onClick: () => this.setPositionLocked(el, !locked) });
+    for (const field of POSE_FIELDS) {
+      const editable = locked || field.rotation === "rotY";
+      const current = poseValue(el, field);
+      rows.push({
+        type: editable ? "value" : "stat", label: field.label,
+        value: field.rotation ? `${current.toFixed(2).replace(/0$/, "")} °` : current.toFixed(2),
+        onClick: editable ? () => this.openPoseDialog(el, field) : undefined,
+      });
+    }
 
     this.ui.showInspector(
       el.label,
       rows,
-      () => {
-        this.rotate(el.id);
-        this.showInspector(el);
-      },
       () => this.deleteElement(el.id),
       el.broken ? () => this.repair(el.id) : null, // Unity Button-Repair：仅烧毁时出现
     );
@@ -1738,6 +1778,26 @@ export class App {
     this.syncLED(el);
     this.refreshInteractionView(el);
     this.scheduleSimulate();
+  }
+
+  openPoseDialog(el, field) {
+    const { label, axis, rotation, offset = 0, min = 0, max = 359 } = field;
+    const canEdit = () => this.isSelectedElement(el) && (el.locked || rotation === "rotY");
+    if (!canEdit()) return;
+    const dialog = {
+      el, title: label, unit: rotation ? "°" : "", min, max, step: rotation ? 1 : 0.01,
+      value: clamp(poseValue(el, field), min, max),
+      onChange: (value) => {
+        if (this._vdialog !== dialog || !canEdit()) return;
+        if (!Number.isFinite(value) || value < min || value > max) return;
+        if (rotation) el[rotation] = value * Math.PI / 180;
+        else el.position[axis] = value + offset;
+        this.commitElementTransform(el);
+      },
+      onClose: () => { if (this._vdialog === dialog) this._vdialog = null; },
+    };
+    this._vdialog = dialog;
+    this.ui.openValueDialog(dialog);
   }
 
   // 数值选择对话框（对照客户端蓝色弹窗）：数值选择滑杆 / 键盘输入两种模式。
@@ -1794,16 +1854,30 @@ export class App {
     this.ui.toast(`${el.label} 已维修`);
   }
 
+  commitElementTransform(el) {
+    const group = this.elementObjects.get(el.id);
+    if (group) {
+      applyElementTransform(el, group);
+      if (this.rails.selection === el.id) {
+        this._fitSelectBox(group); // also updates the group's world matrices
+        this.updateComponentOverlays();
+        if (!this.ui.inspector.classList.contains("hidden")) this.showInspector(el);
+      } else {
+        group.updateWorldMatrix(true, true);
+      }
+      this.syncWires();
+      this.updateWireDeletePins();
+      if (this.rails.pendingWire?.id === el.id) this.updateWirePreview();
+    }
+    // A rigid transform changes neither connectivity nor the simulation clock.
+    this.autosave();
+  }
+
   rotateBy(id, delta) {
     const el = this.experiment.getElement(id);
     if (!el) return;
     el.rotY = (el.rotY || 0) + delta;
-    const g = this.elementObjects.get(id);
-    if (g) g.rotation.y = el.rotY;
-    if (this.rails.selection === id) this._fitSelectBox(g);
-    this.syncWires();
-
-    this.scheduleSimulate();
+    this.commitElementTransform(el);
   }
 
   rotate(id) {
@@ -1875,7 +1949,6 @@ export class App {
     }
     if (pending.id === id && pending.pinIndex === pinIndex) {
       this.cancelWire();
-      this.ui.toast("已取消接线");
       return;
     }
     // Existing connections are removed only through their explicit red controls.
@@ -1900,19 +1973,22 @@ export class App {
     if (!wires.length) return; // 红叉只用于断开已有导线。
     if (!keepPending) this.cancelWire();
     this.rails.wireDeleteSelection = wires;
-    const keys = new Set();
+    // 多条分支的公共端不能唯一确定导线，先只在各自的另一端显示断线按钮。
+    const targets = new Map();
     for (const wire of wires) {
-      keys.add(`${wire.source}:${wire.sourcePin}`);
-      keys.add(`${wire.target}:${wire.targetPin}`);
+      for (const key of [`${wire.source}:${wire.sourcePin}`, `${wire.target}:${wire.targetPin}`]) {
+        targets.set(key, targets.has(key) ? null : wire);
+      }
     }
     this.ui.removePins.innerHTML = "";
-    for (const key of keys) {
+    for (const [key, wire] of targets) {
+      if (!wire) continue;
       const button = document.createElement("button");
       button.type = "button";
       button.className = "wire-remove-pin";
-      button.innerHTML = `<svg aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke-width="5">
-        <path d="M4 8L28 28M4 28L28 5" stroke="#810e0a"/>
-        <path d="M4 5L28 25M4 25L28 2" stroke="#d51c12"/>
+      button.innerHTML = `<svg aria-hidden="true" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="8" fill="#fffffff2"/>
+        <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke="#d51c12" stroke-width="2.5" stroke-linecap="round"/>
       </svg>`;
       button.setAttribute("aria-label", "断开此导线");
       button.dataset.pin = key;
@@ -1928,10 +2004,7 @@ export class App {
         // the canvas tap. Only a new press on the cross may remove the wire.
         if (event.detail > 0 && !armed) return;
         armed = false;
-        const selected = this.rails.wireDeleteSelection || [];
-        const wire = selected.find((candidate) =>
-          `${candidate.source}:${candidate.sourcePin}` === key || `${candidate.target}:${candidate.targetPin}` === key);
-        if (!wire) return;
+        if (this.rails.wireDeleteSelection !== wires) return;
         this.experiment.removeWire(wire);
         this.syncWires();
         this.scheduleSimulate();
@@ -1946,21 +2019,45 @@ export class App {
   updateWireDeletePins() {
     if (!this.rails.wireDeleteSelection) return;
     const rect = this.canvas.getBoundingClientRect();
+    const hit = 34; // 透明触控区独立于小红叉的显示尺寸。
+    this.ui.removePins.style.setProperty("--cross-hit", `${hit}px`);
+    // 每个端子只投影一次，未接线的邻近端子也要留出点按空间。
+    const occupied = [];
+    const p = new THREE.Vector3();
+    for (const [id, group] of this.elementObjects) {
+      group.updateWorldMatrix(true, false);
+      for (const [i, local] of group.userData.pinLocal.entries()) {
+        p.copy(local).applyMatrix4(group.matrixWorld).project(this.world.camera);
+        if (Math.abs(p.z) > 1 || Math.abs(p.x) > 1 || Math.abs(p.y) > 1) continue;
+        occupied.push({
+          key: `${id}:${i}`, gap: hit / 2 + 12,
+          x: rect.left + (p.x + 1) * rect.width / 2,
+          y: rect.top + (1 - p.y) * rect.height / 2,
+        });
+      }
+    }
+    // 优先放端子上方；遇到相邻端子或其它红叉，先换方向再增大间距。
+    const directions = [[0, -1], [0, 1], [-1, 0], [1, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]];
+    const findSpot = (pin) => {
+      for (let r = pin.gap + 1; r < Math.max(rect.width, rect.height); r += hit / 2 + 1) {
+        for (const [dx, dy] of directions) {
+          const x = pin.x + dx * r, y = pin.y + dy * r;
+          if (x < rect.left + hit / 2 || x > rect.right - hit / 2 || y < rect.top + hit / 2 || y > rect.bottom - hit / 2) continue;
+          if (occupied.some((item) => Math.abs(item.x - x) < item.gap && Math.abs(item.y - y) < item.gap)) continue;
+          return { x, y, gap: hit + 2 };
+        }
+      }
+      return null;
+    };
     for (const button of this.ui.removePins.children) {
-      const [id, pinText] = button.dataset.pin.split(":");
-      const group = this.elementObjects.get(id);
-      const world = group && pinWorld(group, Number(pinText));
-      if (!world) { button.hidden = true; continue; }
-      const camera = this.world.camera;
-      const distance = -world.clone().applyMatrix4(camera.matrixWorldInverse).z;
-      const size = clamp(0.025 * rect.height * camera.projectionMatrix.elements[5] / (2 * distance), 18, 54);
-      button.style.setProperty("--cross-size", `${size}px`);
-      world.project(camera);
-      button.hidden = world.z < -1 || world.z > 1;
-      button.style.left = `${rect.left + (world.x + 1) * rect.width / 2}px`;
-      const y = rect.top + (1 - world.y) * rect.height / 2;
-      const offset = Math.max(23, size * 1.1);
-      button.style.top = `${y < offset + 20 ? y + offset : y - offset}px`;
+      const key = button.dataset.pin;
+      const pin = occupied.find((item) => item.key === key);
+      const spot = pin && findSpot(pin);
+      button.hidden = !spot;
+      if (!spot) continue;
+      occupied.push(spot);
+      button.style.left = `${spot.x}px`;
+      button.style.top = `${spot.y}px`;
     }
   }
 
@@ -2212,10 +2309,8 @@ export class App {
     // Parse and fetch every model before replacing the user's current document.
     const groups = [];
     for (const el of exp.elements) groups.push(await createComponent(el.modelId));
+    exp.useWebTable(TABLE_Y);
     this.clearDocument();
-    // 社区/引擎存档的元件 y 常为 0（Unity 元件局部坐标），本项目把元件摆在桌面
-    // TABLE_Y 上；统一归一到桌面高度，避免元件陷进桌子里。
-    for (const el of exp.elements) el.position.y = TABLE_Y;
     this.experiment = exp;
     for (const [index, el] of exp.elements.entries()) await this.instantiate(el, groups[index]);
     this.syncWires();

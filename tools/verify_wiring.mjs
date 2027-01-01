@@ -128,10 +128,44 @@ try {
     assert.equal(await page.locator(".wire-remove-pin").count(), 2, "A connected terminal displays red crosses at both endpoints");
     await tap(640, 190);
     assert.equal(await page.locator("#wire-remove-pins").isVisible(), false, "Blank click exits disconnect mode");
-    assert.equal((await wires(page)).length, 2);
-    const [, otherWire] = await wires(page);
+    const beforeBranch = await wires(page);
+    assert.equal(beforeBranch.length, 2);
+    const [, otherWire] = beforeBranch;
+    // Two branch ends 10px apart, with a spare socket where the upper cross would normally go.
+    const originalPins = await page.evaluate(({ battery, resistor, branch }) => {
+      const app = window.__app, camera = app.world.camera;
+      const fixed = app.elementObjects.get(resistor), nearby = app.elementObjects.get(branch);
+      const anchor = fixed.localToWorld(fixed.userData.pinLocal[0].clone()).project(camera);
+      const rect = app.canvas.getBoundingClientRect();
+      const pins = nearby.userData.pinLocal, original = pins.map((p) => p.toArray());
+      for (const [i, dx, dy] of [[0, 10, 0], [1, 0, -30]]) {
+        const point = anchor.clone();
+        point.x += 2 * dx / rect.width;
+        point.y -= 2 * dy / rect.height;
+        pins[i].copy(nearby.worldToLocal(point.unproject(camera)));
+      }
+      app.experiment.addWire(battery, 1, branch, 0, "蓝色导线");
+      app.syncWires();
+      return original;
+    }, ids);
     await clickPin(page, tap, ids.battery, 1);
-    const cross = page.locator(`.wire-remove-pin[data-pin="${ids.battery}:1"]`);
+    const crossAt = (id, index) => page.locator(`.wire-remove-pin[data-pin="${id}:${index}"]`);
+    assert.equal(await crossAt(ids.battery, 1).count(), 0, "The common terminal must not delete an arbitrary branch");
+    const a = await crossAt(ids.resistor, 0).boundingBox(), b = await crossAt(ids.branch, 0).boundingBox();
+    assert.ok(a && b && (a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y), "Adjacent disconnect targets must not overlap");
+    const spare = await pin(page, ids.branch, 1);
+    assert.equal(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.id, spare), "viewport", "An unwired neighbor remains accessible");
+    const glyph = await crossAt(ids.branch, 0).locator("svg").boundingBox();
+    assert.ok(glyph && glyph.width >= 14 && glyph.width <= 18 && glyph.height === glyph.width, "The visible badge stays compact");
+    assert.ok(b.width >= 34 && b.height >= 34, "Shrinking the badge must not shrink the touch target");
+    await tap(b.x + b.width / 2 + 12, b.y + b.height / 2); // Transparent padding, outside the visible cross.
+    assert.deepEqual(await wires(page), beforeBranch, "Only the tapped branch may be removed, not its neighbor");
+    await page.evaluate(({ id, original }) => {
+      const pins = window.__app.elementObjects.get(id).userData.pinLocal;
+      original.forEach((coords, i) => pins[i].fromArray(coords));
+    }, { id: ids.branch, original: originalPins });
+    await clickPin(page, tap, ids.battery, 1);
+    const cross = crossAt(ids.battery, 1);
     if (touch) await cross.tap();
     else await cross.click();
     assert.deepEqual(await wires(page), [otherWire], "Only the wire at the tapped red cross is removed");

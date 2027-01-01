@@ -436,7 +436,8 @@ test("wire taps clear stale selection without activating a switch behind the wir
       app.bindJoystick();
       const wire = app.experiment.addWire(el.id, 0, "other", 1, "红色导线");
       app.raycaster.intersectObjects = () => [{ distance: 1 }];
-      const deleted = [];
+      const deleted = [], notices = [];
+      app.ui.toast = (message) => notices.push(message);
       app.deleteElement = (id) => deleted.push(id);
       const pressDelete = () => {
         for (const key of ["Delete", "Backspace"]) h.emit("keydown", { key, preventDefault() {} });
@@ -450,6 +451,7 @@ test("wire taps clear stale selection without activating a switch behind the wir
       h.canvas.emit("pointerup", h.pointer({ pointerType }));
       pressDelete();
       assert.deepEqual(deleted, []);
+      assert.deepEqual(notices, [], "Tapping a wire must cancel silently");
       assert.equal(app.experiment.wires[0], wire);
       assert.equal(app.rails.selection, null);
       assert.equal(app.rails.pendingWire, null);
@@ -499,17 +501,47 @@ test("terminals take priority over wire surfaces and only their red cross discon
   assert.equal(h.app.experiment.wires.length, 1);
   assert.equal(h.app.ui.removePins.children.length, 2);
   const cross = h.app.ui.removePins.children[0];
+  cross.emit("click", h.pointer({ detail: 1 }));
+  assert.equal(h.app.experiment.wires.length, 1, "A synthetic click after revealing the cross cannot disconnect");
   cross.emit("pointerdown", h.pointer());
   cross.emit("click", h.pointer({ detail: 1 }));
   assert.equal(h.app.experiment.wires.length, 0);
   assert.equal(h.app.rails.pendingWire, null);
+  const original = h.app.experiment.addWire(h.el.id, 0, "other", 1, "蓝色导线");
+  h.app.experiment.addWire("branch", 1, h.el.id, 0, "红色导线");
+  h.app.beginWire(h.group, 0);
+  h.app.showWireDisconnect(h.app.wiresAtPin(h.el.id, 0), { keepPending: true });
+  const keys = () => h.app.ui.removePins.children.map((button) => button.dataset.pin);
+  assert.deepEqual(keys(), ["other:1", "branch:1"]);
+  const stale = h.app.ui.removePins.children[0];
+  h.app.handlePin({ userData: { elementId: "branch" } }, 1);
+  assert.deepEqual(keys(), ["branch:1", `${h.el.id}:0`], "Choosing a specific wire restores both endpoint controls");
+  stale.emit("click", h.pointer({ detail: 0 }));
+  assert.equal(h.app.experiment.wires.length, 2);
+  h.app.ui.removePins.children[1].emit("click", h.pointer({ detail: 0 }));
+  assert.equal(h.app.experiment.wires.length, 1, "Keyboard activation disconnects only the chosen branch");
+  assert.equal(h.app.experiment.wires[0], original);
   h.app.raycaster.intersectObjects = () => [];
   h.app.pickPin = () => null;
+  const notices = [];
+  h.app.ui.toast = (message) => notices.push(message);
   h.app.rails.pendingWire = { id: "other", pinIndex: 0 };
   h.canvas.emit("pointerdown", h.pointer());
   h.canvas.emit("pointerup", h.pointer());
   assert.equal(h.app.rails.pendingWire, null);
   assert.equal(h.el.properties.开关, 0);
+  h.app.beginWire(h.group, 0);
+  h.app.handlePin(h.group, 0);
+  assert.equal(h.app.rails.pendingWire, null);
+  h.app.bindJoystick();
+  h.app.beginWire(h.group, 0);
+  h.emit("keydown", { key: "Escape" });
+  assert.equal(h.app.rails.pendingWire, null);
+  assert.deepEqual(notices, [], "Blank, same-terminal and Escape cancellations must be silent");
+  h.app.rails.placing = { ghost: {} };
+  h.app.world.scene = { remove() {} };
+  h.emit("keydown", { key: "Escape" });
+  assert.deepEqual(notices, ["已取消放置"]);
 });
 
 test("Push Switch only holds its button surface and releases on every interruption", () => {

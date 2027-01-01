@@ -178,6 +178,7 @@ export class UI {
     };
     this.vdlgRange?.addEventListener("input", () => {
       const cfg = this._vdialogCfg;
+      if (!cfg) return;
       const ratio = Number(this.vdlgRange.value) / 1000;
       const raw = cfg.min > 0 ? cfg.min * (cfg.max / cfg.min) ** ratio : cfg.min + (cfg.max - cfg.min) * ratio;
       const snapped = cfg.step ? Math.round(raw / cfg.step) * cfg.step : raw;
@@ -250,7 +251,8 @@ export class UI {
     this._vdialogCfg = cfg;
     cfg.lastAppliedValue = cfg.value;
     this.vdlgInput.setAttribute("aria-invalid", "false");
-    this.vdlgInput.inputMode = cfg.keyboardOnly || cfg.step === 0 ? "text" : cfg.integer ? "numeric" : "decimal";
+    // Mobile decimal keyboards can omit the minus sign.
+    this.vdlgInput.inputMode = cfg.min < 0 || cfg.keyboardOnly || cfg.step === 0 ? "text" : cfg.integer ? "numeric" : "decimal";
     this.vdialog.querySelector('.vdlg-tab[data-mode="slider"]')?.classList.toggle("hidden", !!cfg.keyboardOnly);
     if (this.vdlgTitle) this.vdlgTitle.textContent = cfg.title;
     if (this.vdlgUnit) this.vdlgUnit.textContent = cfg.unit || "";
@@ -280,6 +282,7 @@ export class UI {
   }
 
   closeValueDialog() {
+    this._vdialogCfg?.onClose?.();
     this._vdialogCfg = null;
     this.vdialog?.classList.add("hidden");
     if (this.vdlgInput) this.vdlgInput.blur();
@@ -460,7 +463,8 @@ export class UI {
       head.appendChild(button);
     }
     this.componentSummary.appendChild(head);
-    const stats = Object.entries(summaryProperties(element)).filter(([key]) => key !== "拔出" && !(key === "开关" && isDoubleThrow(element.modelId))).slice(0, 2);
+    const stats = Object.entries(summaryProperties(element)).filter(([key]) =>
+      key !== "锁定" && key !== "拔出" && !(key === "开关" && isDoubleThrow(element.modelId))).slice(0, 2);
     for (const [key, value] of stats) {
       const row = document.createElement("div");
       row.className = "summary-row";
@@ -500,7 +504,7 @@ export class UI {
     document.body.classList.toggle("side-open", open);
   }
 
-  showInspector(title, rows, onRotate, onDelete, onRepair) {
+  showInspector(title, rows, onDelete, onRepair) {
     const scrollTop = this.inspector.scrollTop;
     this.inspTitle.textContent = title;
     this.inspRows.innerHTML = "";
@@ -523,6 +527,15 @@ export class UI {
           : '<path d="M8 18v3h8v-3M9 16c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9Z" fill="none" stroke="currentColor" stroke-width="1.5"/>';
         h.append(icon, document.createTextNode(row.label));
         this.inspRows.appendChild(h);
+        continue;
+      }
+      if (row.type === "position-lock") {
+        const lock = document.createElement("button");
+        lock.type = "button";
+        lock.className = "btn insp-position-lock";
+        lock.textContent = row.label;
+        lock.onclick = row.onClick;
+        this.inspRows.appendChild(lock);
         continue;
       }
       if (row.type === "note") {
@@ -601,13 +614,6 @@ export class UI {
       b.className = "btn";
       b.textContent = "维修";
       b.onclick = onRepair;
-      actions.appendChild(b);
-    }
-    if (onRotate) {
-      const b = document.createElement("button");
-      b.className = "btn";
-      b.textContent = "旋转";
-      b.onclick = onRotate;
       actions.appendChild(b);
     }
     if (onDelete) {
