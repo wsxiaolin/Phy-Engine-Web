@@ -37,7 +37,7 @@ const setup = await page.evaluate(async () => {
     await app.instantiate(el);
     return el;
   };
-  const bat = await mk("Battery Source", -0.35, 0, { 电压: 3 });
+  const bat = await mk("Battery Source", -0.35, 0, { 电压: 3, 内阻: 0 });
   const res = await mk("Resistor", 0.0, 0.2, { 电阻: 1e6 }); // 3V/1MΩ = 3µA 满偏
   const gal = await mk("Galvanometer", 0.35, -0.05);
   app.experiment.addWire(bat.id, 1, res.id, 0, "红色导线");

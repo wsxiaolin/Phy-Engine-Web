@@ -10,21 +10,25 @@ const ringGeometry = new THREE.TorusGeometry(0.0035, 0.0006, 8, 16);
 
 function makeSilkscreen(title, pins, board) {
   const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 512;
+  canvas.width = 512;
+  canvas.height = Math.round(canvas.width * board.d / board.w);
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
-  const xp = x => 512 * (0.5 - (x - board.cx) / board.w);
-  const zp = z => 512 * (0.5 - (z - board.cz) / board.d);
+  const xp = x => canvas.width * (0.5 - (x - board.cx) / board.w);
+  const zp = z => canvas.height * (0.5 - (z - board.cz) / board.d);
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#eeeadb';
   for (const { name, position: [x, , z] } of pins) {
     ctx.textAlign = x > 0 ? 'left' : 'right';
     ctx.font = `bold ${name.length > 3 ? 24 : 31}px Georgia, serif`;
-    ctx.fillText(name, xp(x - Math.sign(x) * 0.010), zp(z), 108);
+    // The package covers the centre of the board between the outer rows.
+    const maxWidth = Math.abs(z) < 0.06 ? 58 : 108;
+    ctx.fillText(name, xp(x - Math.sign(x) * 0.010), zp(z), maxWidth);
   }
   ctx.textAlign = 'center';
   ctx.font = '600 37px "Noto Sans CJK SC", "Microsoft YaHei", sans-serif';
-  ctx.fillText(title, 256, 422, 263);
+  // The authored Schmitt board is shorter and has no pin labels.
+  ctx.fillText(title, xp(0), zp(pins.length ? 0.045 : 0.036), 335);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.generateMipmaps = true;
@@ -55,13 +59,14 @@ export function detailLogicChip(template, title, pins = null) {
     const group = new THREE.Group();
     group.name = `Pin ${index + 1} · ${pin.name}`;
     group.position.set(...pin.position);
-    group.position.y = bounds.max.y - 0.001;
     group.userData.pinIndex = index;
     const socket = new THREE.Mesh(socketGeometry, socketMaterials[Number(pin.isPositive)]);
     socket.castShadow = true;
     socket.name = `Pin ${index + 1} socket`;
     group.add(socket);
     const ring = new THREE.Mesh(ringGeometry, metal);
+    // createComponent uses the numbered mesh to anchor wires at the socket tip.
+    ring.name = `Pin_${index + 1}`;
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.020;
     group.add(ring);

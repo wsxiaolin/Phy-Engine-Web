@@ -107,8 +107,8 @@ M._pl_experiment_destroy(ex);
 
 for (const [modelId, properties] of Object.entries({
   Transistor: { Is: 1e-14, N: 1, BetaF: 100, Temp: 27, Area: 1 },
-  "N-MOSFET": { Kp: 0.001, lambda: 0, Vth: 1 },
-  "P-MOSFET": { Kp: 0.001, lambda: 0, Vth: 1 },
+  "N-MOSFET": { Kp: 0.027, lambda: 0, Vth: 1.5 },
+  "P-MOSFET": { Kp: 0.027, lambda: 0, Vth: 1.5 },
 })) {
   if (!isSupported(modelId)) throw new Error(`${modelId} is missing from the supported catalog`);
   if (JSON.stringify(defaultProps(modelId)) !== JSON.stringify(properties)) {

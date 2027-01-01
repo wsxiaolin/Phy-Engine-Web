@@ -3,10 +3,16 @@ import { initScene, loadRoom, TABLE_Y, tablePlane } from "./scene.js";
 import { createComponent, pinWorld, setPinsVisible, highlightPin, thumbnail } from "./components.js";
 import { WireSystem } from "./wires.js";
 import { UI, formatDisplayByte } from "./ui.js";
+import { formatMeasurement, hasReadings, measurementFields, summaryProperties } from "./ui.js";
+import { isReadOnlyProperty } from "./ui.js";
+import { syncByteBoard } from "./byte-board.js";
+import { syncComponentPose } from "./components.js";
 import { DIGITAL_CIRCUIT_MODELS, Experiment, defaultProps } from "./state.js";
 import { initEngine, Engine } from "./engine.js";
-import { byId, isSupported, pinsOf } from "./catalog.js";
-import { METER_MODELS, MULTIMETER_MODES, expandMeters, meterStatistics, multimeterDisplay, pinWiredOf, pointerAngle } from "./meters.js";
+import { clearSimulationStatistics, simulationInput, readSimulation } from "./simulation.js";
+import { chipSpec } from "./catalog.js";
+import { byId, isSupported } from "./catalog.js";
+import { METER_MODELS, MULTIMETER_MODES, multimeterDisplay, pointerAngle } from "./meters.js";
 import { setLoading } from "./loading.js";
 import { saveAutosave, loadAutosave, saveWork, listWorks, deleteWork } from "./storage.js";
 import { queryExperiments, getExperiment, toLocalDoc } from "./community.js";
@@ -24,11 +30,41 @@ const movedPastWireTap = (press, e) => e.pointerType === "touch"
   ? Math.hypot(e.clientX - press.px, e.clientY - press.py) > 8
   : movedPastTap(press, e);
 
-// 属性单位与数值选择范围（对应客户端属性面板与蓝色数值弹窗）
+// The inspector calls the table plane X/Y and the height above it Z.
+// Keep the scene and .plsave axes untouched; only the editor maps them.
+const POSE_FIELDS = [
+  { label: "位置 X", axis: "x", min: -TABLE_HALF_X, max: TABLE_HALF_X },
+  { label: "位置 Y", axis: "z", min: -TABLE_HALF_Z, max: TABLE_HALF_Z },
+  // Allow one table height either way, down to the floor.
+  { label: "位置 Z", axis: "y", offset: TABLE_Y, min: -TABLE_Y, max: TABLE_Y },
+  { label: "角度 X", rotation: "rotX" },
+  { label: "角度 Y", rotation: "rotZ" },
+  { label: "角度 Z", rotation: "rotY" },
+];
+
+function poseValue(el, { axis, offset = 0, rotation }) {
+  if (axis) return Number((el.position[axis] - offset).toFixed(2));
+  const degrees = ((el[rotation] || 0) * 180 / Math.PI) % 360;
+  return Number((degrees < 0 ? degrees + 360 : degrees).toFixed(2)) % 360;
+}
+
+function applyElementTransform(el, group) {
+  group.position.set(el.position.x, el.position.y, el.position.z);
+  // Unity Quaternion.Euler applies Z, X, Y, i.e. Three's intrinsic YXZ.
+  group.rotation.set(el.rotX || 0, el.rotY || 0, el.rotZ || 0, "YXZ");
+}
+
+// Units and limits shared by the inspector and value dialog.
 const PROP_UNIT = {
-  电压: "V", 输出电压: "V", 输入电压: "V", 电流: "A", 电流1: "A", 电流2: "A",
-  额定电压: "V", 额定功率: "W",
-  电阻: "Ω", 内阻: "Ω", 电容: "F", 电感: "H", 电感1: "H", 电感2: "H",
+  直流电压: "V", 交流电压: "V", 最大电压: "V", 熔断电流: "A", 示数: "Wh",
+  亮电阻: "Ω", 暗电阻: "Ω", 最小电阻: "Ω", 最大电阻: "Ω", 响应时间: "s", 环境亮度: "lx",
+  Is: "A", Temp: "°C", Vth: "V", Kp: "A/V²", lambda: "V⁻¹",
+  电压: "V", 输出电压: "V", 输入电压: "V", 电压1: "V", 电压2: "V", 电压3: "V",
+  电流: "A", 电流1: "A", 电流2: "A", 电流3: "A", 额定电流: "A",
+  额定电压: "V", 额定功率: "W", 耐压: "V", 反向耐压: "V", 击穿电压: "V", 前向压降: "V",
+  工作电流: "A", 最大电流: "A", 工作电压: "V", 正向阈值: "V", 负向阈值: "V",
+  低电平: "V", 高电平: "V", 低电准位: "V", 高电准位: "V", Ll: "V", Hl: "V",
+  电阻: "Ω", 电阻1: "Ω", 电阻2: "Ω", 内阻: "Ω", 电容: "F", 电感: "H", 电感1: "H", 电感2: "H",
   功率: "W", 最大功率: "W", 频率: "Hz", 额定电阻: "Ω", 耦合系数: "", 占空比: "", 开关: "", 状态: "",
 };
 const PROP_RANGE = {
@@ -39,10 +75,24 @@ const PROP_RANGE = {
   电阻: { min: 0, max: 1000, step: 1 },
   额定电阻: { min: 1, max: 100000, step: 1 },
   内阻: { min: 0, max: 10, step: 0.1 },
-  电容: { min: 0, max: 1, step: 0.001 },
-  电感: { min: 0, max: 1, step: 0.001 },
+  电容: { min: 1e-12, max: 1, step: 0 },
+  电感: { min: 1e-6, max: 1e3, step: 0 },
+  工作电流: { min: 1e-3, max: 0.1, step: 0 },
+  耦合系数: { min: 0, max: 1, step: 0.001 },
+};
+const MODEL_PROP_RANGE = {
+  Resistor: { 电阻: { min: 0.1, max: 1e6, step: 0 } },
+  "Resistance Box": { 电阻: { min: 0.1, max: 1e4, step: 0 } },
+  "Electricity Meter": { 额定电流: { min: 1, max: 100, step: 0.01 } },
+  Transformer: {
+    输入电压: { min: 1, max: 1e4, step: 0 },
+    输出电压: { min: 1, max: 1e4, step: 0 },
+    耦合系数: { min: 0, max: 1, step: 0.0001 },
+  },
 };
 function propRange(key, cur, modelId) {
+  const modelRange = MODEL_PROP_RANGE[modelId]?.[key];
+  if (modelRange) return modelRange;
   const v = Number(cur) || 0;
   if (modelId === "Transistor" && key === "Is") {
     return {
@@ -62,8 +112,9 @@ function propRange(key, cur, modelId) {
     return { min: 0, max: 2, step: 1 };
   }
   if (key === "十进制" && modelId === "8bit Input") {
-    return { min: 0, max: 255, step: 1 };
+    return { min: 0, max: 255, step: 1, integer: true };
   }
+  if (key === "电感1" || key === "电感2") return PROP_RANGE.电感;
   if (key === "滑块位置" && modelId === "Slide Rheostat") {
     return { min: 0, max: 1, step: 0.01 };
   }
@@ -73,8 +124,9 @@ function propRange(key, cur, modelId) {
 function fmtVal(v, unit, modelId, key) {
   const n = Number(v);
   if (!Number.isFinite(n)) return String(v);
-  const precisionSensitive = (modelId === "Transistor" && key === "Is")
-    || (["N-MOSFET", "P-MOSFET"].includes(modelId) && key === "Kp");
+  const precisionSensitive = (modelId === "Transistor" && key === "Is") || Math.abs(n) < 0.1
+    || key === "耦合系数" || (modelId === "Electricity Meter" && key === "额定电流")
+    || unit === "F" || unit === "H" || (["N-MOSFET", "P-MOSFET"].includes(modelId) && key === "Kp");
   if (precisionSensitive) return unit ? `${String(n)} ${unit}` : String(n);
   const a = Math.abs(n);
   const s = String(Number(n.toFixed(a >= 100 ? 0 : a >= 10 ? 1 : 2)));
@@ -96,6 +148,7 @@ export class App {
       }
     };
     this.experiment = new Experiment();
+    this.experiment.useWebTable(TABLE_Y);
     this.engine = new Engine();
     this.rails = { mode: "idle", selection: null, placing: null, dragging: null, pendingWire: null };
     this.elementObjects = new Map();
@@ -359,12 +412,11 @@ export class App {
     stick.addEventListener("pointercancel", end);
     stick.addEventListener("lostpointercapture", end);
 
-    // Delete/Backspace：删选中导线或元件（Unity CircuitMode: KeyCode.Delete）
+    // Delete/Backspace 只删除选中元件；断线须点击端子旁的红叉。
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         if (this.rails.pendingWire || this.rails.wireDeleteSelection) {
           this.cancelWire();
-          this.ui.toast("已取消接线");
         } else if (this.rails.placing) {
           this.cancelPlacing();
         }
@@ -373,10 +425,7 @@ export class App {
       if (e.key !== "Delete" && e.key !== "Backspace") return;
       const tag = document.activeElement?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (this.deleteSelectedWire()) {
-        e.preventDefault();
-        return;
-      }
+      if (this.rails.pendingWire || this.rails.wireDeleteSelection) return;
       if (this.rails.selection) {
         this.deleteElement(this.rails.selection);
         e.preventDefault();
@@ -676,8 +725,9 @@ export class App {
     this.raycaster.setFromCamera(this.pointer, this.world.camera);
   }
 
-  planePoint() {
+  planePoint(height = TABLE_Y) {
     const p = new THREE.Vector3();
+    this.plane.constant = -height;
     return this.raycaster.ray.intersectPlane(this.plane, p) ? p : null;
   }
 
@@ -721,30 +771,10 @@ export class App {
     return best;
   }
 
-  // Screen-space nearest-wire test (Unity 扩大导线点选热区): the tube is
-  // only 5mm thick — a straight raycast misses on touch. Sample each wire
-  // curve to screen pixels, accept the nearest within threshold.
-  pickWire(clientX, clientY) {
-    const r = this.canvas.getBoundingClientRect();
-    const threshold = 26; // px, generous touch target
-    let best = null;
-    let bestD = threshold;
-    const v = new THREE.Vector3();
-    const pts = new THREE.Vector3();
-    for (const view of this.wireSystem.views.values()) {
-      for (const p of view.curve.getPoints(24)) {
-        pts.copy(p).project(this.world.camera);
-        if (pts.z >= 1) continue; // behind camera
-        const sx = r.left + ((pts.x + 1) / 2) * r.width;
-        const sy = r.top + ((-pts.y + 1) / 2) * r.height;
-        const d = Math.hypot(sx - clientX, sy - clientY);
-        if (d < bestD) {
-          bestD = d;
-          best = view;
-        }
-      }
-    }
-    return best;
+  // 只用实际管面阻止点击穿透到后方元件，不扩大线身热区，也不选中导线。
+  wireInFront(component) {
+    const [hit] = this.raycaster.intersectObjects(this.wireSystem.group.children, false);
+    return !!hit && (!component || hit.distance < component.hit.distance);
   }
 
   // ---- interaction -----------------------------------------------------
@@ -752,13 +782,17 @@ export class App {
   // 返回 true = 本次按下命中交互（拖元件/pin/接线/放置），触摸端据此暂禁相机旋转
   onPointerDown(e) {
     if (e.button === 2) {
+      this.setPointer(e);
+      const p = this.pick();
+      if (this.wireInFront(p)) {
+        this.select(null); // 线身不能触发下方元件或上次选中元件的旋转。
+        return true;
+      }
       if (this.rails.pendingWire || this.rails.wireDeleteSelection) {
         this.cancelWire();
         return true;
       }
       // right-click: rotate hovered/selected
-      this.setPointer(e);
-      const p = this.pick();
       const g = p?.group || this.rails.selection;
       if (g) this.rotate(typeof g === "object" ? g.userData.elementId : g);
       return false;
@@ -787,14 +821,16 @@ export class App {
       this.canvas.setPointerCapture(e.pointerId);
       return true;
     }
-    // 点偏到元件本体或空白处只取消，不顺带拨开关、拖元件或选导线。
-    if (this.rails.pendingWire) {
-      this.cancelWire();
-      this.ui.toast("已取消接线");
-      return true;
+    const p = this.pick();
+    const onWire = this.wireInFront(p);
+    const pending = !!this.rails.pendingWire;
+    if (onWire || pending) {
+      // 线身按空白处理，取消接线时也清掉旧选择，避免随后误删元件。
+      if (onWire) this.select(null);
+      else this.cancelWire();
+      return pending;
     }
 
-    const p = this.pick();
     if (p) {
       const id = p.group.userData.elementId;
       if (this.rails.selection !== id) this.select(p.group);
@@ -817,16 +853,6 @@ export class App {
       return false;
     }
 
-    // 导线点选（Unity: 点导线选中，Delete 删除；触屏无 Delete → 选中后出属性卡删除钮）
-    const wHits = this.raycaster.intersectObjects(this.wireSystem.group.children, false);
-    const view = wHits.length
-      ? this.wireSystem.views.get(wHits[0].object.userData.wire)
-      : this.pickWire(e.clientX, e.clientY);
-    if (view) {
-      this.selectWire(view);
-      return true;
-    }
-    this.selectWire(null);
     this.select(null);
     return false;
   }
@@ -855,7 +881,7 @@ export class App {
       if (e.pointerId !== d.pointerId) return;
       const el = this.experiment.getElement(d.id);
       if (el?.locked) { this.finishComponentPointer(e, true); return; }
-      const pt = this.planePoint();
+      const pt = this.planePoint(el?.position.y);
       if (el && pt) {
         if (!d.moved) {
           // 拖拽启动阈值：按下后位移 >3px 才算拖，轻微手抖不挪元件
@@ -869,7 +895,7 @@ export class App {
         el.position.x = x;
         el.position.z = z;
         const g = this.elementObjects.get(el.id);
-        g.position.set(x, TABLE_Y, z);
+        g.position.set(x, el.position.y, z);
         this.syncWires();
       }
       return;
@@ -932,7 +958,10 @@ export class App {
     const element = this.experiment.getElement(gesture.id);
     if (!element || element.locked) return;
     if (event && movedPastTap(this._dragStart, event)) gesture.moved = true;
-    if (gesture.moved) this.scheduleSimulate();
+    if (gesture.moved) {
+      if (this.rails.selection === element.id && !this.ui.inspector.classList.contains("hidden")) this.showInspector(element);
+      this.scheduleSimulate();
+    }
     if (cancelled || !event || !this.pointerInsideCanvas(event.clientX, event.clientY)) return;
     if (pointerReleaseAction(gesture) === "tap") this.toggleInteractive(gesture.id, "tap");
   }
@@ -1028,9 +1057,9 @@ export class App {
   async instantiate(el, preparedGroup) {
     const group = preparedGroup || await createComponent(el.modelId);
     group.userData.elementId = el.id;
-    group.position.set(el.position.x, el.position.y, el.position.z);
-    group.rotation.y = el.rotY || 0;
+    applyElementTransform(el, group);
     this.world.scene.add(group);
+    syncComponentPose(el, group);
     // Picking and socket bounds may be queried before the first render.
     group.updateWorldMatrix(true, true);
     this.elementObjects.set(el.id, group);
@@ -1038,6 +1067,12 @@ export class App {
     this.syncPole(el, group);
     this.syncLED(el, group);
     return group;
+  }
+
+  syncMovingParts(el, group = this.elementObjects.get(el.id)) {
+    if (!group || !syncComponentPose(el, group)) return;
+    this.syncWires();
+    if (this.rails.pendingWire?.id === el.id) this.updateWirePreview();
   }
 
   syncBattery(el, group = this.elementObjects.get(el.id)) {
@@ -1106,238 +1141,275 @@ export class App {
     }
   }
 
-  // 发光/运动元件的视觉呈现（每帧；statistics 由 simulate 写回缓存）。
-  // 亮度归一：灯泡 3V×100Ω 满功率 0.09W 为 100%（官方 app 3V 即点亮）；
-  // LED 类 20mA 满亮。Unity 灯泡 prefab 自带 Point Light×2，位置取自 GLB 同名节点。
+  // Visual effects for emissive and moving components. Statistics come from the simulation cache.
+  // Lamp brightness uses power divided by rated power. LED brightness follows LEDRenderer.
   updateEffects(dt, now) {
     for (const el of this.experiment.elements) {
       const g = this.elementObjects.get(el.id);
       if (!g) continue;
       const power = Number((el.statistics || {})["功率"]) || 0;
-      const current = Number((el.statistics || {})["电流"]) || 0;
-      const smooth = g.userData.fxSmooth || (g.userData.fxSmooth = {});
-      const ease = (key, target) => {
-        smooth[key] = smooth[key] === undefined ? target : smooth[key] + (target - smooth[key]) * Math.min(1, dt * 12);
-        return smooth[key];
-      };
       if (el.modelId === "Incandescent Lamp") {
-        const bright = ease("bright", Math.min(1, Math.max(0, power / 0.09)));
-        this.lampGlow(g, bright);
-      } else if (el.modelId === "Light-Emitting Diode") {
-        // PN_JUNCTION 别名：write_back 只回 电压。导通压降 ~0.3-1V 之间为亮，
-        // 反偏时承受几乎全部源压（≈电池电压）→ 熄灭
-        const u = Math.abs(Number((el.statistics || {})["电压"]) || 0);
-        const bright = ease("bright", u > 0.3 && u < 2.0 ? Math.min(1, (u - 0.3) / 0.5) : 0);
-        this.ledGlow(g, "绿光", [0.12156863, 0.49019608, 0], bright);
+        const ratedPower = Number(el.properties?.额定功率) || 0.85;
+        const fraction = !el.broken && Number.isFinite(power) && ratedPower > 0 ? power / ratedPower : 0;
+        this.lampGlow(g, clamp(fraction, 0, 1));
+      } else if (el.modelId === "Light-Emitting Diode" || el.modelId === "Dual Light-Emitting Diode") {
+        const stats = el.broken ? null : el.statistics;
+        this.ledGlow(g, "绿光", [0.12156863, 0.49019608, 0], stats?.亮度1);
+        if (el.modelId === "Dual Light-Emitting Diode") {
+          this.ledGlow(g, "红光", [0.8, 0.13333334, 0], stats?.亮度2);
+        }
       } else if (el.modelId === "Color Light-Emitting Diode") {
-        // 彩光：点亮时色相缓转（Unity 彩色 LED 视效）。引擎暂未启用彩光别名，
-        // 仅摆件时不亮；启用后自动生效
-        const u = Math.abs(Number((el.statistics || {})["电压"]) || 0);
-        const bright = ease("bright", u > 0.3 && u < 2.0 ? Math.min(1, (u - 0.3) / 0.5) : 0);
-        const hue = (now / 4000) % 1;
-        const c = new THREE.Color().setHSL(hue, 0.75, 0.5);
-        this.ledGlow(g, "彩光", [c.r, c.g, c.b], bright);
-      } else if (el.modelId === "Dual Light-Emitting Diode") {
-        // 双色 LED 反向分流：电压符号各自点亮红/绿
-        const u = Number((el.statistics || {})["电压"]) || 0;
-        const r = ease("r", u > 0.3 && u < 2.0 ? Math.min(1, (u - 0.3) / 0.5) : 0);
-        const gr = ease("g", u < -0.3 && u > -2.0 ? Math.min(1, (-u - 0.3) / 0.5) : 0);
-        this.ledGlow(g, "红光", [0.8, 0.13333334, 0], r);
-        this.ledGlow(g, "绿光", [0.12156863, 0.49019608, 0], gr);
+        // The common cathode and any one anode suffice. Missing channels stay dark.
+        const stats = el.broken ? null : el.statistics;
+        const levels = [stats?.亮度1, stats?.亮度2, stats?.亮度3]
+          .map((v) => Number.isFinite(v) ? clamp(v, 0, 1.5) : 0);
+        const maximum = Math.max(...levels, 0.01);
+        const color = levels.map((value) => value / maximum);
+        this.ledGlow(g, "彩光", color, (levels[0] + levels[1] + levels[2]) / 3);
       } else if (el.modelId === "Electric Fan") {
         const blade = g.getObjectByName("Fan_Blade");
-        if (blade) {
-          // 风扇是电感别名（无 电阻 属性），用支路电流定转速
-          smooth.spin = (smooth.spin || 0) + dt * ease("fan", Math.min(1, Math.max(0, Math.abs(current) / 0.3))) * 26;
-          blade.rotation.y = smooth.spin;
+        if (!blade) continue;
+        if (el.broken) {
+          blade.userData.angularVelocity = 0;
+          continue;
         }
-      } else if (el.modelId === "Electric Bell") {
-        const hammer = g.getObjectByName("Cylinder001");
-        if (hammer) {
-          if (!hammer.userData.baseX) hammer.userData.baseX = hammer.position.x;
-          hammer.position.x = hammer.userData.baseX + (Math.abs(current) > 1e-4 ? Math.sin(now / 1000 * 44) * 0.005 : 0);
-        }
-      } else if (el.modelId === "Buzzer") {
-        const body = g.getObjectByName("蜂鸣器");
-        if (body) {
-          const s = Math.abs(current) > 1e-4 ? 1 + Math.sin(now / 1000 * 70) * 0.02 : 1;
-          body.scale.setScalar(s);
-        }
-      }    }
-  }
-
-  // 白炽灯：玻璃壳（对象034，材质 _Light_Bulbwire，alpha 0.15）+ 灯丝线
-  // （对象038 Black）双自发光，另加 Unity prefab 内置双点光。
-  // 壳体透明材质不自发光会几乎看不见 → 点亮时提高不透明度 + 自发光。
-  lampGlow(g, bright) {
-    let parts = g.userData.lampParts;
-    if (parts === undefined) {
-      parts = [];
-      g.traverse((o) => {
-        if (o.isMesh && (/^对象034/.test(o.name || "") || /^对象038/.test(o.name || ""))) parts.push(o);
-      });
-      for (const mesh of parts) {
-        mesh.material = Array.isArray(mesh.material) ? mesh.material.map((m) => m.clone()) : mesh.material.clone();
-        for (const m of [].concat(mesh.material)) {
-          m.emissive = new THREE.Color(0xffb75c);
-          m.userData = { baseOpacity: m.opacity, baseTransparent: m.transparent };
+        if (!this.running) continue;
+        // Keep ElectricFan's torque integration on the mesh. The DC solver has no back EMF.
+        const p = el.properties || {};
+        const current = Number(el.statistics?.瞬间电流 ?? el.statistics?.电流);
+        const motor = p.马达常数 > 0 ? p.马达常数 : 0.1;
+        const inertia = p.转动惯量 > 0 ? p.转动惯量 : 0.01;
+        const friction = p.粘性摩擦系数 > 0 ? p.粘性摩擦系数 : 0.01;
+        const load = p.负荷扭矩 >= 0 ? p.负荷扭矩 : 0.01;
+        const speed = blade.userData.angularVelocity ?? 0;
+        const direction = Math.sign(speed);
+        const torque = Number.isFinite(current) ? motor * current : 0;
+        const next = speed + (torque - friction * speed - load * direction) * dt / inertia;
+        // A reversal passes through rest before the opposite torque takes over.
+        blade.userData.angularVelocity = Number.isFinite(next) && direction * next >= 0 ? next : 0;
+        if (blade.userData.angularVelocity) blade.rotateY(blade.userData.angularVelocity * dt);
+      } else if (el.modelId === "Electric Bell" || el.modelId === "Buzzer" || el.modelId === "Musical Box") {
+        const active = this.running && !el.broken && el.statistics?.激活 === 1;
+        const t = now / 1000;
+        if (el.modelId === "Electric Bell") {
+          const hammer = g.getObjectByName("对象001");
+          if (!hammer) continue;
+          // The bell parent scales each local unit to 0.8 mm.
+          hammer.userData.baseX ??= hammer.position.x;
+          hammer.position.x = hammer.userData.baseX + (active ? 4 * Math.sin(t * 44) : 0);
+        } else if (el.modelId === "Buzzer") {
+          const body = g.getObjectByName("蜂鸣器");
+          if (!body) continue;
+          body.userData.baseScale ??= body.scale.clone();
+          body.scale.copy(body.userData.baseScale);
+          if (active) body.scale.multiplyScalar(1 + 0.02 * Math.sin(t * 70));
+        } else {
+          const lid = g.getObjectByName("音乐盒顶");
+          if (!lid) continue;
+          // The lid's parent maps local Z to vertical, at about 0.39 mm per unit.
+          lid.userData.baseZ ??= lid.position.z;
+          lid.position.z = lid.userData.baseZ + (active ? 3 * (1 + Math.sin(t * 8)) : 0);
         }
       }
-      // Unity prefab 内置 Point Light×2 位置照搬（GLB 同名空节点；
-      // GLTFLoader 将空格清洗为下划线）
-      g.userData.lampLights = ["Point_Light", "Point_Light_2"].map((name) => {
+    }
+  }
+
+  // Lamp mesh glow and the two Unity point-light effects.
+  lampGlow(g, bright) {
+    // A disconnected switch can leave tiny leakage power. Do not turn on the halo's baseline intensity.
+    const level = Number.isFinite(bright) && bright > 0.01 ? bright : 0;
+    if (level === g.userData.lampLevel) return;
+    g.userData.lampLevel = level;
+    if (!g.userData.lampParts) {
+      const parts = [];
+      // The filament is a multi-primitive GLB node. Its children need not share the node name.
+      for (const name of ["对象034", "对象038"]) {
+        g.getObjectByName(name)?.traverse((o) => { if (o.isMesh) parts.push(o); });
+      }
+      for (const mesh of parts) {
+        if (!mesh.material) continue;
+        mesh.material = Array.isArray(mesh.material) ? mesh.material.map((m) => m.clone()) : mesh.material.clone();
+        for (const material of [].concat(mesh.material)) {
+          material.userData = {
+            ...(material.userData || {}),
+            lampBaseOpacity: material.opacity,
+            lampBaseTransparent: material.transparent,
+          };
+          if (material.emissive) material.emissive.setRGB(0, 0, 0);
+          material.emissiveIntensity = 0;
+        }
+      }
+      const lightSpecs = [
+        ["Point_Light", [1, 0.98039216, 0.3019608], 0.18],
+        ["Point_Light_2", [1, 0.9882353, 0.62352943], 0.06],
+      ];
+      g.userData.lampLights = lightSpecs.map(([name, color, range]) => {
         const anchor = g.getObjectByName(name);
-        const light = new THREE.PointLight(0xffd9a0, 0, 0.9, 2);
+        const light = new THREE.PointLight(new THREE.Color(...color), 0, range, 2);
         if (anchor) {
           anchor.updateWorldMatrix(true, false);
           light.position.copy(anchor.getWorldPosition(new THREE.Vector3()));
           g.worldToLocal(light.position);
         }
+        light.visible = false;
         g.add(light);
         return light;
       });
       g.userData.lampParts = parts;
     }
+    const filamentColor = new THREE.Color(0xffb75c);
     for (const mesh of g.userData.lampParts || []) {
-      for (const m of [].concat(mesh.material)) {
-        m.emissiveIntensity = bright * 1.6;
-        const base = m.userData || {};
-        if (base.baseTransparent) {
-          m.opacity = Math.min(1, (base.baseOpacity ?? 0.15) + bright * 0.5);
-          m.transparent = true;
+      for (const material of [].concat(mesh.material || [])) {
+        const base = material.userData || {};
+        if (material.emissive) {
+          if (level > 0) material.emissive.copy(filamentColor);
+          else material.emissive.setRGB(0, 0, 0);
+          material.emissiveIntensity = level * 1.6;
+        }
+        if (base.lampBaseTransparent) {
+          material.opacity = Math.min(1, (base.lampBaseOpacity ?? 0.15) + level * 0.5);
+          material.transparent = true;
         }
       }
     }
-    for (const l of g.userData.lampLights || []) l.intensity = bright * 0.45;
+    const on = level > 0;
+    const lights = g.userData.lampLights || [];
+    if (lights[0]) {
+      lights[0].intensity = on ? 1 + level * 4 : 0;
+      lights[0].visible = on;
+    }
+    if (lights[1]) {
+      lights[1].intensity = on ? 0.5 + level * 1.5 : 0;
+      lights[1].visible = on;
+    }
   }
 
-  // LED 类发光：主光节点（绿光/红光/彩光）emissive + 点光，OFF 无自发光。
-  // 材质一次性克隆防跨实例串色（MaterialPropertyBlock 语义，同 syncLED）。
+  // Apply Unity LEDRenderer values to the main mesh, base mesh, and halo light.
   ledGlow(g, lightNodeName, rgb, bright) {
-    let main = g.userData.ledGlowNodes?.[lightNodeName];
-    if (!main) {
+    const level = Number.isFinite(bright) ? Math.max(0, bright) : 0;
+    let entry = g.userData.ledGlowNodes?.[lightNodeName];
+    if (entry === undefined) {
       g.userData.ledGlowNodes ??= {};
       const node = g.getObjectByName(lightNodeName);
-      main = node;
-      if (node) {
-        const meshes = [];
-        node.traverse((o) => o.isMesh && meshes.push(o));
-        if (node.isMesh) meshes.push(node);
-        for (const mesh of meshes) {
-          mesh.material = Array.isArray(mesh.material) ? mesh.material.map((m) => m.clone()) : mesh.material.clone();
-        }
-        const anchor = g.getObjectByName("Point Light");
-        const light = new THREE.PointLight(0xffffff, 0, 0.5, 2);
-        if (anchor) {
-          light.position.copy(anchor.getWorldPosition(new THREE.Vector3()));
-          g.worldToLocal(light.position);
-        }
-        g.add(light);
-        g.userData.ledGlowNodes[lightNodeName] = { node, light };
-      } else {
+      if (!node) {
         g.userData.ledGlowNodes[lightNodeName] = null;
+        return;
+      }
+      const mainMeshes = [];
+      const baseMeshes = [];
+      let anchor = null;
+      if (node.isMesh) mainMeshes.push(node);
+      node.traverse((o) => {
+        if (!anchor && /^Point_Light(?:_\d+)?$/.test(o.name || "")) anchor = o;
+        if (o.isMesh && /^Helix001(?:_\d+)?$/.test(o.name || "")) baseMeshes.push(o);
+      });
+      if (!mainMeshes.length) {
+        node.traverse((o) => {
+          if (!mainMeshes.length && o.isMesh && !/^Helix001(?:_\d+)?$/.test(o.name || "")) mainMeshes.push(o);
+        });
+      }
+      const owned = new Set([...mainMeshes, ...baseMeshes]);
+      for (const mesh of owned) {
+        if (!mesh.material) continue;
+        mesh.material = Array.isArray(mesh.material) ? mesh.material.map((m) => m.clone()) : mesh.material.clone();
+      }
+      const light = new THREE.PointLight(0xffffff, 0, 0.05, 2);
+      const lightAnchor = anchor || node;
+      lightAnchor.updateWorldMatrix(true, false);
+      light.position.copy(lightAnchor.getWorldPosition(new THREE.Vector3()));
+      g.worldToLocal(light.position);
+      g.add(light);
+      entry = { node, mainMeshes, baseMeshes, light };
+      g.userData.ledGlowNodes[lightNodeName] = entry;
+    }
+    if (!entry) return;
+    const color = entry.light.color;
+    if (entry.level === level && color.r === rgb[0] && color.g === rgb[1] && color.b === rgb[2]) return;
+    entry.level = level;
+    color.setRGB(...rgb);
+    const on = level > 0.01;
+    const mainOpacity = Math.min(1, on ? 0.6 + level * 0.2 : 0.6);
+    for (const mesh of entry.mainMeshes || []) {
+      for (const material of [].concat(mesh.material || [])) {
+        material.color?.copy(color);
+        material.transparent = true;
+        material.opacity = mainOpacity;
+        if (material.emissive) {
+          if (on) material.emissive.copy(color);
+          else material.emissive.setRGB(0, 0, 0);
+          material.emissiveIntensity = on ? Math.min(level, 0.75) : 0;
+        }
       }
     }
-    const entry = g.userData.ledGlowNodes[lightNodeName];
-    if (!entry) return;
-    const color = new THREE.Color(...rgb);
-    entry.node.traverse((o) => {
-      if (!o.isMesh) return;
-      for (const m of [].concat(o.material)) {
-        m.color?.copy(color);
-        if (m.emissive) {
-          m.emissive.copy(color);
-          m.emissiveIntensity = bright * 0.75; // Unity _Illumin≤0.75
-        }
+    for (const mesh of entry.baseMeshes || []) {
+      for (const material of [].concat(mesh.material || [])) {
+        material.color?.copy(color);
+        material.opacity = 1;
+        if (material.emissive) material.emissive.setRGB(0, 0, 0);
+        material.emissiveIntensity = 0;
       }
-    });
-    entry.light.color.copy(color);
-    entry.light.intensity = bright * 0.25;
+    }
+    entry.light.intensity = on ? level * 2 : 0;
+    entry.light.visible = on;
   }
 
-  // LED 指示灯运行时着色（Unity LEDRenderer.Render 复刻）：
-  // Logic Input: LEDGreen.Render(开关)——开关=1 绿光亮；Logic Output:
-  // LEDRed.Render(状态)——状态 H 红光亮。LightColor 取自 prefab 序列化值
-  // （绿 0.122/0.490/0，红 0.8/0.133/0）。OFF: 主体贴 LightColor 无自发光；
-  // 灯珠自发光，局部柔光不照亮相邻导线。
+  // Byte panels and digital lights use the same levels as the inspector.
   syncLED(el, group) {
-    const g = group || this.elementObjects.get(el.id);
+    const g = group || this.elementObjects?.get(el.id);
     if (!g) return;
     const modelId = el.modelId;
-    const isGate = /Gate|Schmitt|Comparator/.test(modelId);
-    if (!/Logic (Input|Output)/.test(modelId) && !isGate) return;
-    const stats = el.statistics || {};
-    const green = new THREE.Color(0.12156863, 0.49019608, 0);
-    const red = new THREE.Color(0.8, 0.13333334, 0);
-    const meshes = (node) => {
-      if (!node) return [];
-      const out = node.isMesh ? [node] : [];
-      node.traverse((o) => o.isMesh && out.push(o));
-      return out;
-    };
-    const own = (node) => {
-      for (const mesh of meshes(node)) {
-        if (mesh.userData.ledOwned) continue;
-        mesh.material = Array.isArray(mesh.material)
-          ? mesh.material.map((m) => m.clone())
-          : mesh.material.clone();
-        mesh.userData.ledOwned = true;
+    const stats = el.statistics ?? {};
+    const data = g.userData;
+    // This hook also runs immediately after a programmatic solve, before paint.
+    if (modelId === "Multimeter" || modelId === "Slide Rheostat") {
+      this.syncMovingParts(el, g);
+      return;
+    }
+    if (modelId === "8bit Input" || modelId === "8bit Display") {
+      syncByteBoard(el, g);
+      return;
+    }
+    if (data.levelIndicators) {
+      for (let i = 0; i < data.levelIndicators.length; i++) {
+        data.levelIndicators[i].visible = Number(stats[i]) === 1;
       }
-    };
-    const paint = (node, color, on) => {
-      for (const mesh of meshes(node)) {
-        for (const m of [].concat(mesh.material)) {
-          m.color?.copy(color);
-          if (m.emissive) {
-            m.emissive.copy(color);
-            m.emissiveIntensity = on ? 0.75 : 0;
-          }
-        }
-      }
-    };
-    // 门电路的输入/输出指示灯：GLB 的 Input*/Output 节点与统计里的
-    // 输入0/输入1/状态 对应；输入绿、输出红，低电平只保留底色不发光。
-    if (isGate) {
-      const inputs = [
-        ["Input_1", "输入0"], ["Input_2", "输入1"],
-        ["Input_3", "输入2"], ["Input_4", "输入3"],
-        ["Input", "输入0"],
-      ];
-      const seen = new Set();
-      for (const [name, key] of inputs) {
-        const node = g.getObjectByName(name);
-        if (!node || seen.has(node)) continue;
-        seen.add(node);
-        own(node);
-        paint(node, green, Number(stats[key]) === 1);
-      }
-      const output = g.getObjectByName("Output");
-      if (output) {
-        own(output);
-        paint(output, red, Number(stats["状态"]) === 1);
+      return;
+    }
+    if (data.gateLights) {
+      for (const { mesh, key, pin, high, low } of data.gateLights) {
+        mesh.material = Number(stats[key] ?? stats[pin]) === 1 ? high : low;
       }
       return;
     }
     const input = modelId === "Logic Input";
-    const color = input ? green : red;
-    const on = input
-      ? Number(el.properties["开关"] ?? 0) !== 0
-      : Number(stats["状态"] ?? el.properties["状态"]) === 1;
+    if (!input && modelId !== "Logic Output") return;
+    // A saved Logic Output property is not a live reading.
+    const on = input ? switchState(el) === 1 : Number(stats.状态) === 1;
+    if (data.logicHigh === on) return;
+    data.logicHigh = on;
+    const color = input ? new THREE.Color(0.12156863, 0.49019608, 0) : new THREE.Color(0.8, 0.13333334, 0);
+    const meshes = (node) => {
+      if (!node) return [];
+      const out = [];
+      node.traverse((o) => o.isMesh && out.push(o));
+      return out;
+    };
     const mainNode = g.getObjectByName(input ? "绿光" : "红光");
     const baseNode = g.getObjectByName("Helix001");
-    // 材质一次性克隆，避免跨元件实例共享（MaterialPropertyBlock 语义）
-    for (const mesh of meshes(mainNode).concat(meshes(baseNode))) {
-      if (mesh.userData.ledOwned) continue;
-      mesh.material = Array.isArray(mesh.material)
-        ? mesh.material.map((m) => m.clone())
-        : mesh.material.clone();
-      mesh.userData.ledOwned = true;
+    // Only the bulb emits light. Keep each instance's materials independent.
+    for (const mesh of new Set([...meshes(mainNode), ...meshes(baseNode)])) {
+      if (!mesh.userData.ledOwned) {
+        mesh.material = Array.isArray(mesh.material) ? mesh.material.map((m) => m.clone()) : mesh.material.clone();
+        mesh.userData.ledOwned = true;
+      }
+      for (const m of [].concat(mesh.material)) {
+        m.color?.copy(color);
+        if (m.emissive) {
+          m.emissive.copy(color);
+          m.emissiveIntensity = on && mesh !== baseNode ? 0.75 : 0;
+        }
+      }
     }
-    for (const mesh of meshes(baseNode)) {
-      // BaseRenderer._Color = LightColor（底座常亮着色）
-      for (const m of [].concat(mesh.material)) m.color?.copy(color);
-    }
-    paint(mainNode, color, on);
     // Logic Input's checked-in GLB currently has only the OFF button mesh.
     // Do not hide it when switching high; only toggle when both poses exist.
     if (input) setPosePairVisibility(g, "按钮-开", "按钮-关", on);
@@ -1376,7 +1448,6 @@ export class App {
     const id = target && typeof target === "object" ? target.userData.elementId : target;
     this.rails.selection = id;
     this.cancelWire();
-    if (id) this.selectWire(null); // 选中元件时清除导线高亮
     for (const [eid, g] of this.elementObjects) setPinsVisible(g, eid === id || g === this.hover);
     if (!id) {
       this._selectBox.visible = false;
@@ -1391,36 +1462,6 @@ export class App {
     this.ui.hideInspector();
     this._fitSelectBox(g);
     this.showComponentSummary(el);
-  }
-
-  // ---- wire selection (Unity: 点导线选中，Delete 删除) --------------------
-
-  selectWire(view) {
-    if (this.rails.selWire === view) return;
-    if (this.rails.selWire?.mesh) {
-      this.rails.selWire.mesh.material.emissive?.setHex(0x000000);
-    }
-    this.rails.selWire = view;
-    if (view?.mesh) {
-      view.mesh.material.emissive?.setHex(0x303030);
-      this.select(null); // 会 hideInspector，随后再挂导线属性卡
-      this.ui.showInspector(`导线 · ${view.mesh.userData.wire?.colorName ?? ""}`, [], null, () => this.deleteSelectedWire(), null);
-    } else {
-      this.ui.hideInspector();
-    }
-  }
-
-  deleteSelectedWire() {
-    const view = this.rails.selWire;
-    if (!view) return false;
-    const wire = view.wire ?? view.mesh?.userData.wire;
-    if (this.rails.wireDeleteSelection?.includes(wire)) this.cancelWire();
-    this.experiment.removeWire(wire);
-    this.selectWire(null);
-    this.syncWires();
-    this.scheduleSimulate();
-    this.ui.toast("已删除导线");
-    return true;
   }
 
   // Update in place: rebuilding the toolbar can release a captured push button,
@@ -1453,6 +1494,24 @@ export class App {
     return true;
   }
 
+  isSelectedElement(el) {
+    return this.rails.selection === el.id && this.experiment.getElement(el.id) === el;
+  }
+
+  setPositionLocked(el, locked) {
+    if (!this.isSelectedElement(el) || !!el.locked === locked) return;
+    if (this._vdialog?.el === el) this.closeValueDialog();
+    el.locked = locked;
+    const details = !this.ui.inspector.classList.contains("hidden");
+    if (details) this.showInspector(el);
+    this.showComponentSummary(el);
+    const button = details ? this.ui.inspRows.querySelector(".insp-position-lock")
+      : this.ui.componentActions.querySelector(".component-action-lock");
+    button?.focus({ preventScroll: true });
+    this.ui.toast(locked ? "元件位置已固定" : "元件位置已解锁");
+    this.autosave();
+  }
+
   showComponentSummary(el) {
     const group = this.elementObjects.get(el.id);
     if (!group) return;
@@ -1477,14 +1536,8 @@ export class App {
     const lockIcon = locked
       ? `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="16" r="1.2" fill="currentColor"/></svg>`
       : `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 11V8a4 4 0 0 1 7-2.2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="16" r="1.2" fill="currentColor"/></svg>`;
-    const lock = action(locked ? "解锁位置" : "固定位置", lockIcon, () => {
-      el.locked = !el.locked;
-      if (!this.ui.inspector.classList.contains("hidden")) this.showInspector(el);
-      this.showComponentSummary(el);
-      this.ui.toast(el.locked ? "元件位置已固定" : "元件位置已解锁");
-      this.ui.componentActions.querySelector(".component-action-lock")?.focus();
-      this.autosave();
-    }, "component-action-lock");
+    const lock = action(locked ? "解锁位置" : "固定位置", lockIcon,
+      () => this.setPositionLocked(el, !locked), "component-action-lock");
     lock.dataset.locked = String(locked);
     action("翻转方向", `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 2 19h7zM15 5l7 14h-7zM12 3v3m0 4v4m0 4v3" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/></svg>`, () => this.rotateBy(el.id, Math.PI));
     const interactionIcon = (kind) => {
@@ -1567,38 +1620,82 @@ export class App {
     if (this.ui.chart.element?.id !== el.id) this.ui.chart.close();
     const supported = isSupported(el.modelId);
     const st = el.statistics || {};
-    const powered = "电压" in st || "电流" in st || "状态" in st;
+    const byteInput = el.modelId === "8bit Input";
+    const byteBoard = byteInput || el.modelId === "8bit Display";
+    const powered = byteBoard ? "0" in st : hasReadings(st);
 
     // 顶部状态行（对应客户端「尚未通电 / 已通电」）
     rows.push({ type: "note", label: powered ? "已通电" : "尚未通电", value: "" });
 
-    // 输出读数（对应客户端 输出电压 / 输出电流 / 输出功率）
-    const fmt = (v, u) => {
-      const n = Number(v);
-      if (!Number.isFinite(n)) return "";
-      const a = Math.abs(n);
-      const s = String(Number(n.toFixed(a >= 100 ? 0 : a >= 10 ? 1 : 2)));
-      return `${s} ${u}`;
-    };
-    for (const [key, unit] of [["电压", "V"], ["电流", "A"], ["功率", "W"]]) {
-      rows.push({ type: "stat", label: `输出${key}`, value: fmt(st[key] ?? 0, unit),
+    for (const [label, key, unit] of measurementFields(el.modelId)) {
+      rows.push({ type: "stat", label, value: formatMeasurement(st[key], unit),
         onChart: () => this.ui.chart.open(el, key, unit) });
     }
-    if (DIGITAL_CIRCUIT_MODELS.has(el.modelId) && ("状态" in st || el.modelId === "Logic Output" || el.modelId.endsWith("Flipflop"))) {
-      rows.push({ type: "stat", label: "输出状态", value: Number(st.状态) ? "H" : "L" });
+    const digital = DIGITAL_CIRCUIT_MODELS.has(el.modelId) || el.modelId === "Comparator";
+    if (digital && el.modelId !== "Logic Input" && !byteBoard) {
+      rows.push({ type: "stat", label: "输出状态", value: Number(st.状态) === 1 ? "H" : "L" });
     }
     if (el.modelId === "Multimeter") {
       rows.push({ type: "stat", label: "屏显读数", value: multimeterDisplay(el, st) || "—" });
     }
-    if (el.modelId === "8bit Display") {
-      const display = formatDisplayByte(st);
-      rows.push({ type: "stat", label: "十进制显示值", value: display.decimal });
-      rows.push({ type: "stat", label: "二进制显示值", value: display.binary });
+    if (byteBoard) {
+      const addFormats = (display) => {
+        rows.push({ type: "stat", label: "二进制显示值", value: display.binary });
+        rows.push({ type: "stat", label: "十六进制显示值", value: display.hex });
+        rows.push({ type: "stat", label: "ASCII显示值", value: display.ascii });
+      };
+      if (byteInput) {
+        addFormats(formatDisplayByte(el.properties));
+      } else {
+        const display = formatDisplayByte(st);
+        rows.push({ type: "stat", label: "十进制显示值", value: display.decimal });
+        addFormats(display);
+      }
     }
 
-    // 电学性质：可点击编辑的参数（点击弹出数值选择对话框，对照客户端）
+    // Defaults here only populate controls. Opening an old save must not change it.
     const propRows = [];
-    for (const [k, v] of Object.entries(el.properties)) {
+    const props = { ...el.properties };
+    if (el.modelId === "Electricity Meter") {
+      props.额定电流 ??= defaultProps(el.modelId).额定电流;
+      props.示数 ??= st.示数 ?? 0;
+    }
+    if (el.modelId === "Fuse Component") {
+      delete props.开关;
+      propRows.push({ type: "stat", label: "当前状态", value: summaryProperties(el).当前状态 });
+    }
+    if (el.modelId === "8bit Display" || el.modelId === "Multimeter") props.状态 ??= 0;
+    if (el.modelId === "8bit Input") props.十进制 = clamp(Math.trunc(Number(props.十进制) || 0), 0, 255);
+    if (el.modelId === "Slide Rheostat") props.滑块位置 ??= 0;
+    if (digital) {
+      const levels = summaryProperties(el);
+      for (const key of ["低电平", "高电平", "低电平电压", "高电平电压", "低电准位", "高电准位", "Ll", "Hl"]) delete props[key];
+      if (el.modelId !== "8bit Display") delete props.状态;
+      if (el.modelId === "Schmitt Trigger") {
+        props.低电准位 = levels.低电平;
+        props.高电准位 = levels.高电平;
+      } else if (el.modelId === "Comparator") {
+        Object.assign(props, levels);
+      } else {
+        // The digital solver uses fixed levels and ignores these properties.
+        for (const [label, value] of Object.entries(levels)) propRows.push({ type: "stat", label, value: `${value} V` });
+      }
+    }
+    for (const [k, v] of Object.entries(props)) {
+      if (k === "锁定") continue; // Legacy saves: use the same lock as the toolbar.
+      if (el.modelId === "8bit Display" && k === "状态") {
+        const mode = Number(v);
+        propRows.push({
+          type: "select", label: "显示模式", value: [0, 1, 2, 3].includes(mode) ? mode : 0,
+          options: [[0, "DEC"], [1, "BIN"], [2, "HEX"], [3, "ASCII"]],
+          onChange: (value) => {
+            el.properties.状态 = Number(value);
+            this.syncLED(el);
+            this.autosave();
+          },
+        });
+        continue;
+      }
       if (isDoubleThrow(el.modelId) && k === "开关") {
         propRows.push({ type: "select", label: "开关位置", value: switchState(el), disabled: !!el.locked,
           options: [[0, "断开"], [1, "左侧接通"], [2, "右侧接通"]],
@@ -1624,6 +1721,8 @@ export class App {
           options: MULTIMETER_MODES.map((m, i) => [i, m.label]),
           onChange: (val) => {
             el.properties[k] = Number(val);
+            el.statistics = {};
+            this.syncMovingParts(el);
             this.ui.updateInspectorStats(el);
             this.scheduleSimulate();
           },
@@ -1631,12 +1730,16 @@ export class App {
         continue;
       }
       const unit = PROP_UNIT[k] || "";
+      if (isReadOnlyProperty(el.modelId, k)) {
+        propRows.push({ type: "stat", label: k, value: formatMeasurement(v, unit) });
+        continue;
+      }
       propRows.push({
         label: el.modelId === "Battery Source" && k === "电压" ? "输出电压" : k,
         value: fmtVal(v, unit, el.modelId, k),
         type: "value",
         editable: true,
-        onClick: () => this.openValueDialog(el, k),
+        onClick: () => this.openValueDialog(el, k, v),
       });
     }
     if (!supported) propRows.push({ label: "提示", value: "引擎暂不支持，仅摆放", type: "stat" });
@@ -1645,22 +1748,23 @@ export class App {
       rows.push(...propRows);
     }
 
-    // 空间位置（只读）
-    const deg = ((el.rotY || 0) * 180) / Math.PI;
+    const locked = !!el.locked;
     rows.push({ type: "section", label: "空间位置" });
-    rows.push({ type: "stat", label: "位置 X", value: el.position.x.toFixed(2) });
-    rows.push({ type: "stat", label: "位置 Y", value: (el.position.y - TABLE_Y).toFixed(2) });
-    rows.push({ type: "stat", label: "位置 Z", value: el.position.z.toFixed(2) });
-    rows.push({ type: "stat", label: "角度 X", value: "0.0 °" });
-    rows.push({ type: "stat", label: "角度 Y", value: `${deg.toFixed(1)} °` });
+    rows.push({ type: "position-lock", label: locked ? "解锁位置" : "固定位置后编辑",
+      onClick: () => this.setPositionLocked(el, !locked) });
+    for (const field of POSE_FIELDS) {
+      const editable = locked || field.rotation === "rotY";
+      const current = poseValue(el, field);
+      rows.push({
+        type: editable ? "value" : "stat", label: field.label,
+        value: field.rotation ? `${current.toFixed(2).replace(/0$/, "")} °` : current.toFixed(2),
+        onClick: editable ? () => this.openPoseDialog(el, field) : undefined,
+      });
+    }
 
     this.ui.showInspector(
       el.label,
       rows,
-      () => {
-        this.rotate(el.id);
-        this.showInspector(el);
-      },
       () => this.deleteElement(el.id),
       el.broken ? () => this.repair(el.id) : null, // Unity Button-Repair：仅烧毁时出现
     );
@@ -1676,19 +1780,45 @@ export class App {
     this.scheduleSimulate();
   }
 
+  openPoseDialog(el, field) {
+    const { label, axis, rotation, offset = 0, min = 0, max = 359 } = field;
+    const canEdit = () => this.isSelectedElement(el) && (el.locked || rotation === "rotY");
+    if (!canEdit()) return;
+    const dialog = {
+      el, title: label, unit: rotation ? "°" : "", min, max, step: rotation ? 1 : 0.01,
+      value: clamp(poseValue(el, field), min, max),
+      onChange: (value) => {
+        if (this._vdialog !== dialog || !canEdit()) return;
+        if (!Number.isFinite(value) || value < min || value > max) return;
+        if (rotation) el[rotation] = value * Math.PI / 180;
+        else el.position[axis] = value + offset;
+        this.commitElementTransform(el);
+      },
+      onClose: () => { if (this._vdialog === dialog) this._vdialog = null; },
+    };
+    this._vdialog = dialog;
+    this.ui.openValueDialog(dialog);
+  }
+
   // 数值选择对话框（对照客户端蓝色弹窗）：数值选择滑杆 / 键盘输入两种模式。
-  openValueDialog(el, key) {
+  openValueDialog(el, key, value = el.properties[key]) {
+    if (isReadOnlyProperty(el.modelId, key)) return;
     const unit = PROP_UNIT[key] || "";
-    const cur = Number(el.properties[key]) || 0;
-    const range = propRange(key, cur, el.modelId);
+    const raw = Number(value) || 0;
+    const range = propRange(key, raw, el.modelId);
     const min = range.min;
-    const max = Math.max(range.max, cur);
+    // An out-of-range saved value must not expand a model's physical limits.
+    const bounded = range.integer || key === "耦合系数" || MODEL_PROP_RANGE[el.modelId]?.[key];
+    const max = bounded ? range.max : Math.max(range.max, raw);
+    const cur = clamp(range.integer ? Math.trunc(raw) : raw, min, max);
     const step = range.step;
     const apply = (val) => {
       const num = Number(val);
-      if (!Number.isFinite(num)) return;
+      if (!Number.isFinite(num) || num < min || num > max || (range.integer && !Number.isInteger(num))) return;
       el.properties[key] = num;
       if (key === "开关") { this.syncPole(el); this.syncLED(el); }
+      if (el.modelId === "8bit Input" && key === "十进制") this.syncLED(el);
+      if (el.modelId === "Slide Rheostat" && key === "滑块位置") this.syncMovingParts(el);
       if (el.modelId === "Battery Source" && key === "拔出") this.syncBattery(el);
       this.scheduleSimulate();
       this.showInspector(el);
@@ -1701,6 +1831,7 @@ export class App {
       min,
       max,
       step,
+      integer: !!range.integer,
       keyboardOnly: !!range.keyboardOnly,
       onChange: apply,
     });
@@ -1723,16 +1854,30 @@ export class App {
     this.ui.toast(`${el.label} 已维修`);
   }
 
+  commitElementTransform(el) {
+    const group = this.elementObjects.get(el.id);
+    if (group) {
+      applyElementTransform(el, group);
+      if (this.rails.selection === el.id) {
+        this._fitSelectBox(group); // also updates the group's world matrices
+        this.updateComponentOverlays();
+        if (!this.ui.inspector.classList.contains("hidden")) this.showInspector(el);
+      } else {
+        group.updateWorldMatrix(true, true);
+      }
+      this.syncWires();
+      this.updateWireDeletePins();
+      if (this.rails.pendingWire?.id === el.id) this.updateWirePreview();
+    }
+    // A rigid transform changes neither connectivity nor the simulation clock.
+    this.autosave();
+  }
+
   rotateBy(id, delta) {
     const el = this.experiment.getElement(id);
     if (!el) return;
     el.rotY = (el.rotY || 0) + delta;
-    const g = this.elementObjects.get(id);
-    if (g) g.rotation.y = el.rotY;
-    if (this.rails.selection === id) this._fitSelectBox(g);
-    this.syncWires();
-
-    this.scheduleSimulate();
+    this.commitElementTransform(el);
   }
 
   rotate(id) {
@@ -1759,12 +1904,23 @@ export class App {
     this.scheduleSimulate();
   }
 
-  reset() {
+  clearDocument() {
     for (const id of [...this.elementObjects.keys()]) this.deleteElement(id);
     this.experiment.clear();
     this.select(null);
+    // Deletions queue a solve. It must not run against the next document.
+    clearTimeout(this._simTimer);
+    this._simTimer = null;
+    this.engine.destroy();
     this.hasSimulated = false;
+    this.lastSimError = undefined;
+    this._clkAcc = this._clockWindowMs = this._clockWindowSteps = 0;
     this.syncSimulationButton();
+  }
+
+  reset() {
+    this.clearDocument();
+    this.autosave();
     this.ui.toast("已清空");
   }
 
@@ -1793,7 +1949,6 @@ export class App {
     }
     if (pending.id === id && pending.pinIndex === pinIndex) {
       this.cancelWire();
-      this.ui.toast("已取消接线");
       return;
     }
     // Existing connections are removed only through their explicit red controls.
@@ -1818,19 +1973,22 @@ export class App {
     if (!wires.length) return; // 红叉只用于断开已有导线。
     if (!keepPending) this.cancelWire();
     this.rails.wireDeleteSelection = wires;
-    const keys = new Set();
+    // 多条分支的公共端不能唯一确定导线，先只在各自的另一端显示断线按钮。
+    const targets = new Map();
     for (const wire of wires) {
-      keys.add(`${wire.source}:${wire.sourcePin}`);
-      keys.add(`${wire.target}:${wire.targetPin}`);
+      for (const key of [`${wire.source}:${wire.sourcePin}`, `${wire.target}:${wire.targetPin}`]) {
+        targets.set(key, targets.has(key) ? null : wire);
+      }
     }
     this.ui.removePins.innerHTML = "";
-    for (const key of keys) {
+    for (const [key, wire] of targets) {
+      if (!wire) continue;
       const button = document.createElement("button");
       button.type = "button";
       button.className = "wire-remove-pin";
-      button.innerHTML = `<svg aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke-width="5">
-        <path d="M4 8L28 28M4 28L28 5" stroke="#810e0a"/>
-        <path d="M4 5L28 25M4 25L28 2" stroke="#d51c12"/>
+      button.innerHTML = `<svg aria-hidden="true" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="8" fill="#fffffff2"/>
+        <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke="#d51c12" stroke-width="2.5" stroke-linecap="round"/>
       </svg>`;
       button.setAttribute("aria-label", "断开此导线");
       button.dataset.pin = key;
@@ -1846,10 +2004,7 @@ export class App {
         // the canvas tap. Only a new press on the cross may remove the wire.
         if (event.detail > 0 && !armed) return;
         armed = false;
-        const selected = this.rails.wireDeleteSelection || [];
-        const wire = selected.find((candidate) =>
-          `${candidate.source}:${candidate.sourcePin}` === key || `${candidate.target}:${candidate.targetPin}` === key);
-        if (!wire) return;
+        if (this.rails.wireDeleteSelection !== wires) return;
         this.experiment.removeWire(wire);
         this.syncWires();
         this.scheduleSimulate();
@@ -1864,21 +2019,45 @@ export class App {
   updateWireDeletePins() {
     if (!this.rails.wireDeleteSelection) return;
     const rect = this.canvas.getBoundingClientRect();
+    const hit = 34; // 透明触控区独立于小红叉的显示尺寸。
+    this.ui.removePins.style.setProperty("--cross-hit", `${hit}px`);
+    // 每个端子只投影一次，未接线的邻近端子也要留出点按空间。
+    const occupied = [];
+    const p = new THREE.Vector3();
+    for (const [id, group] of this.elementObjects) {
+      group.updateWorldMatrix(true, false);
+      for (const [i, local] of group.userData.pinLocal.entries()) {
+        p.copy(local).applyMatrix4(group.matrixWorld).project(this.world.camera);
+        if (Math.abs(p.z) > 1 || Math.abs(p.x) > 1 || Math.abs(p.y) > 1) continue;
+        occupied.push({
+          key: `${id}:${i}`, gap: hit / 2 + 12,
+          x: rect.left + (p.x + 1) * rect.width / 2,
+          y: rect.top + (1 - p.y) * rect.height / 2,
+        });
+      }
+    }
+    // 优先放端子上方；遇到相邻端子或其它红叉，先换方向再增大间距。
+    const directions = [[0, -1], [0, 1], [-1, 0], [1, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]];
+    const findSpot = (pin) => {
+      for (let r = pin.gap + 1; r < Math.max(rect.width, rect.height); r += hit / 2 + 1) {
+        for (const [dx, dy] of directions) {
+          const x = pin.x + dx * r, y = pin.y + dy * r;
+          if (x < rect.left + hit / 2 || x > rect.right - hit / 2 || y < rect.top + hit / 2 || y > rect.bottom - hit / 2) continue;
+          if (occupied.some((item) => Math.abs(item.x - x) < item.gap && Math.abs(item.y - y) < item.gap)) continue;
+          return { x, y, gap: hit + 2 };
+        }
+      }
+      return null;
+    };
     for (const button of this.ui.removePins.children) {
-      const [id, pinText] = button.dataset.pin.split(":");
-      const group = this.elementObjects.get(id);
-      const world = group && pinWorld(group, Number(pinText));
-      if (!world) { button.hidden = true; continue; }
-      const camera = this.world.camera;
-      const distance = -world.clone().applyMatrix4(camera.matrixWorldInverse).z;
-      const size = clamp(0.025 * rect.height * camera.projectionMatrix.elements[5] / (2 * distance), 18, 54);
-      button.style.setProperty("--cross-size", `${size}px`);
-      world.project(camera);
-      button.hidden = world.z < -1 || world.z > 1;
-      button.style.left = `${rect.left + (world.x + 1) * rect.width / 2}px`;
-      const y = rect.top + (1 - world.y) * rect.height / 2;
-      const offset = Math.max(23, size * 1.1);
-      button.style.top = `${y < offset + 20 ? y + offset : y - offset}px`;
+      const key = button.dataset.pin;
+      const pin = occupied.find((item) => item.key === key);
+      const spot = pin && findSpot(pin);
+      button.hidden = !spot;
+      if (!spot) continue;
+      occupied.push(spot);
+      button.style.left = `${spot.x}px`;
+      button.style.top = `${spot.y}px`;
     }
   }
 
@@ -1951,177 +2130,43 @@ export class App {
       this.hasSimulated = true;
       this.syncSimulationButton();
     }
-    const supportedEls = this.experiment.elements.filter((e) => isSupported(e.modelId));
-    const ids = new Set(supportedEls.map((e) => e.id));
-    let subWires = this.experiment.wires.filter((w) => ids.has(w.source) && ids.has(w.target));
-    // 只送进「有连线」的元件：悬空元件不参与求解（Unity 同语义；孤立模型
-    // 会让引擎 analyze 失败）
-    const connected = new Set();
-    for (const w of subWires) {
-      connected.add(w.source);
-      connected.add(w.target);
-    }
-    const connectedEls = supportedEls.filter((e) => connected.has(e.id));
-    const sub = new Experiment();
-    sub.elements = connectedEls.map((e) => ({ ...e }));
-    sub.wires = subWires.map((w) => ({ ...w })); // 展开会改写端点，必须副本
-    if (!sub.elements.length) {
-      this.engine.destroy();
-      if (verbose) this.ui.toast("没有可仿真的元件");
-      return;
-    }
-    // M8 电表展开：引擎无电表原生模型，照 Unity BuildElements 换成 Resistor
-    // 子网络（外部导线端点同步改写到子电阻 pin）。电表本体不进引擎 payload。
-    const meterInfo = expandMeters(sub.elements, sub.wires);
-    sub.elements = meterInfo.elements;
-    sub.wires = meterInfo.wires;
-    // 引擎 build_netlist_from_wires 不做自动接地：无参考地的环路 MNA 奇异，
-    // analyze 必失败（Unity 自己的求解器无此限制）。在发给引擎的 payload 里
-    // 注入一个幽灵 Ground Component（只影响仿真，不进用户文档/存档）。
-    // 用户自己放了接地的则不注入。
-    const hasUserGround = sub.elements.some((e) => e.modelId === "Ground Component");
-    // Byte/digital-only circuits are purely digital and do not need an MNA
-    // analog reference. A synthetic ground must never be wired to a digital
-    // pin (for 8bit Input this is the b7 lane).
-    const noAnalogModels = sub.elements.every((e) => DIGITAL_CIRCUIT_MODELS.has(e.modelId));
-    if (!hasUserGround && !noAnalogModels) {
-      // Select a pin from a true analog host, never the hybrid Comparator.
-      // Also avoid any analog pin whose wired net includes a digital pin.
-      const parents = new Map();
-      const rootOf = (node) => {
-        if (!parents.has(node)) parents.set(node, node);
-        let root = node;
-        while (parents.get(root) !== root) root = parents.get(root);
-        let current = node;
-        while (parents.get(current) !== root) {
-          const next = parents.get(current);
-          parents.set(current, root);
-          current = next;
-        }
-        return root;
-      };
-      for (const w of sub.wires) {
-        const a = `${w.source}:${w.sourcePin}`;
-        const b = `${w.target}:${w.targetPin}`;
-        parents.set(rootOf(a), rootOf(b));
-      }
-      const digitalNets = new Set();
-      for (const el of sub.elements) {
-        if (!DIGITAL_CIRCUIT_MODELS.has(el.modelId)) continue;
-        for (let pin = 0; pin < pinsOf(el.modelId).length; pin++) digitalNets.add(rootOf(`${el.id}:${pin}`));
-      }
-      const safeAnalogPin = (element, pins) => {
-        for (let pin = 0; pin < pins.length; pin++) {
-          if (!digitalNets.has(rootOf(`${element.id}:${pin}`))) return pin;
-        }
-        return -1;
-      };
-      const battery = sub.elements.find((e) => ["Battery Source", "Student Source"].includes(e.modelId));
-      const batteryPin = battery && !digitalNets.has(rootOf(`${battery.id}:1`)) ? 1 : -1;
-      let host = batteryPin >= 0 ? battery : null;
-      let hostPin = batteryPin;
-      if (!host) {
-        for (const candidate of sub.elements) {
-          if (DIGITAL_CIRCUIT_MODELS.has(candidate.modelId) || candidate.modelId === "Comparator") continue;
-          const pin = safeAnalogPin(candidate, pinsOf(candidate.modelId));
-          if (pin >= 0) { host = candidate; hostPin = pin; break; }
-        }
-      }
-      if (!host) {
-        this.lastSimError = "无法安全选择模拟接地点：请给模拟支路添加独立接地，避免短接数字总线";
-        if (verbose) this.ui.toast(this.lastSimError);
+    this.lastSimError = undefined;
+    clearSimulationStatistics(this.experiment.elements);
+    try {
+      const input = simulationInput(this.experiment, chipSpec);
+      if (!input || input.error) {
+        this.engine.destroy();
+        this.lastSimError = input?.error;
+        if (verbose) this.ui.toast(this.lastSimError || "没有可仿真的元件");
         return;
       }
-      const g = {
-        id: "__ground__",
-        modelId: "Ground Component",
-        label: "Ground",
-        position: { x: 0, y: -10, z: 0 },
-        rotY: 0,
-        properties: {},
-        statistics: {},
-        broken: false,
-      };
-      sub.elements.push(g);
-      sub.wires.push({ source: "__ground__", sourcePin: 0, target: host.id, targetPin: hostPin, colorName: "黑色导线" });
-    }
-    // The WASM adapter only reads voltage for Battery Source. A pulled cell
-    // acts as the original client's 100 MΩ branch without modifying the save.
-    sub.elements = sub.elements.map((el) => el.modelId === "Battery Source" && Number(el.properties.拔出) === 1
-      ? { ...el, modelId: "Resistor", properties: { 电阻: 1e8 } }
-      : el);
-    const t0 = performance.now();
-    try {
-      this.engine.load(JSON.stringify(sub.toPlsave(undefined, { includeTransient: true })));
-      this.engine.build();
-      this.engine.analyze(0);
+      const t0 = performance.now();
+      this.engine.prepare(input.sub, input.digitalOnly, this.experiment);
       this.engine.digitalClk();
       this.engine.writeBack();
       const dt = performance.now() - t0;
       const root = JSON.parse(this.engine.dump(0));
-      const status = JSON.parse((root.Experiment || root).StatusSave);
-      const byIdMap = new Map(this.experiment.elements.map((e) => [e.id, e]));
-      for (const e of this.experiment.elements) e.statistics = {};
-      // 电表子元件统计收集（id 形如 owner::R1）：电压=压降、电流=支路电流
-      // （电流档子电阻压降 ~1e-11V，引擎序列化截断时用 V 源支路电流兜底）
-      const subU = new Map();
-      for (const e of status.Elements) {
-        const id = e.Identifier;
-        if (typeof id === "string" && id.includes("::")) {
-          const idx = id.lastIndexOf("::");
-          const owner = id.slice(0, idx);
-          if (!subU.has(owner)) subU.set(owner, {});
-          const stat = e.Statistics || {};
-          subU.get(owner)[id.slice(idx + 2)] = {
-            电压: Number(stat.电压) || 0,
-            电流: Number(stat.电流) || 0,
-          };
-        }
-      }
-      for (const e of status.Elements) {
-        const el = byIdMap.get(e.Identifier);
-        if (el) {
-          el.statistics = e.Statistics || {};
-          // The engine writes Logic Output's digital result into Properties,
-          // unlike the analog readings. Do not copy solver properties wholesale.
-          if (el.modelId === "Logic Output" && Number.isFinite(e.Properties?.状态)) {
-            el.statistics.状态 = e.Properties.状态;
-          }
-          // 引擎 write_back 只回填 MNA 支路电流（V源/电感），无源元件电流恒 0。
-          // 电阻类按欧姆定律本地补算（Unity 端显示语义一致：I=U/R, P=U²/R）。
-          // 不限 Resistor 本尊——灯泡/风扇/LED 等电阻别名元件同样回填，
-          // 否则 updateEffects 拿不到功率，灯泡永远不亮。
-          if (Number.isFinite(el.statistics.电压)) {
-            const u = el.statistics.电压;
-            const r = Number(el.properties?.电阻) || 0;
-            if (r > 0) {
-              el.statistics.电流 = +(u / r).toFixed(6);
-              el.statistics.功率 = +((u * u) / r).toFixed(6);
-            }
-          }
-        }
-      }
-      // 电表读数：Unity SyncStatistics 一比一（刻度/名义量程/烧毁）
-      for (const el of this.experiment.elements) {
-        if (!METER_MODELS.has(el.modelId)) continue;
-        const U = subU.get(el.id) || {};
-        const pinWired = pinWiredOf(this.experiment.wires, el.id);
-        const r = meterStatistics(el, U, pinWired, 0);
-        if (!r) continue;
-        el.statistics = r.statistics;
-        if (r.broken && !el.broken) {
-          el.broken = true;
-          this.ui.toast(`${el.label} 超量程烧毁（Unity 同判定）`);
-        }
-      }
+      const saved = (root.Experiment || root).StatusSave;
+      const status = typeof saved === "string" ? JSON.parse(saved) : saved;
+      readSimulation(input, status.Elements, el => this.ui.toast(`${el.label} 超量程烧毁（Unity 同判定）`));
       this.ui.setPerf(`首屏 ${this.firstFrameMs?.toFixed(0) || "-"} ms · analyze ${dt.toFixed(1)} ms`);
-      if (this.rails.selection && !this.ui.inspector.classList.contains("hidden")) {
-        this.ui.updateInspectorStats(this.experiment.getElement(this.rails.selection));
-      }
       if (verbose) this.ui.toast(`仿真完成（${dt.toFixed(1)} ms）`);
     } catch (err) {
-      this.ui.toast("仿真失败：" + (err.message || err) + "（检查电路是否闭合、是否接地）");
+      // A failed adapter may have written only part of a sample. Discard it
+      // and the corresponding engine state before the next clock tick.
+      clearSimulationStatistics(this.experiment.elements);
+      this.engine.destroy();
       this.lastSimError = err.message || String(err);
+      this.ui.toast("仿真失败：" + this.lastSimError + "（检查电路是否闭合、是否接地）");
+    } finally {
+      // Refresh displays even when there is no circuit left to tick.
+      for (const el of this.experiment.elements) {
+        const group = this.elementObjects?.get(el.id);
+        if (group) this.syncLED(el, group);
+      }
+      if (this.rails?.selection && !this.ui.inspector.classList.contains("hidden")) {
+        this.ui.updateInspectorStats(this.experiment.getElement(this.rails.selection));
+      }
     }
   }
 
@@ -2264,12 +2309,8 @@ export class App {
     // Parse and fetch every model before replacing the user's current document.
     const groups = [];
     for (const el of exp.elements) groups.push(await createComponent(el.modelId));
-    for (const id of [...this.elementObjects.keys()]) this.deleteElement(id);
-    this.experiment.clear();
-    this.select(null);
-    // 社区/引擎存档的元件 y 常为 0（Unity 元件局部坐标），本项目把元件摆在桌面
-    // TABLE_Y 上；统一归一到桌面高度，避免元件陷进桌子里。
-    for (const el of exp.elements) el.position.y = TABLE_Y;
+    exp.useWebTable(TABLE_Y);
+    this.clearDocument();
     this.experiment = exp;
     for (const [index, el] of exp.elements.entries()) await this.instantiate(el, groups[index]);
     this.syncWires();

@@ -4,6 +4,9 @@ import { detailLogicChip } from "./logic-chip-model.js";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { byId, chipSpec, pinsOf } from "./catalog.js";
+import { isByteBoard } from "./catalog.js";
+import { terminalSocket } from "./terminal-sockets.js";
+import { multimeterMode, MULTIMETER_MODES } from "./meters.js";
 import { getPortalStartupGeneration, notifyPortalResourceProgress } from "./embed-bridge.js";
 
 const loader = new GLTFLoader();
@@ -62,12 +65,7 @@ function pinLight(opacity) {
 const pinMatIdle = pinLight(0.32);
 const pinMatHot = pinLight(0.49);
 
-// 接线柱来源二选一（2026-10-21 起默认 GLB 网格）：
-// - GLB 内置 FBX pin 网格（提取器 KEEP_PIN_MESHES=1 + 基础件.FBX Geometric
-//   烘焙修复后，柱心/柱底与 prefab TRS 数值锚定，官方预览对照 PASS）——
-//   Unity 真身为香蕉插头座（正极红/负极黑，见 Previews/Circuits/Resistor.png）。
-// - 旧程序化柱（POST_R/POST_H）：GLB 无 pin 网格的元件兜底，视觉规格见
-//   Resistor.png 量取（顶部金属帽）。两者互斥，由 glbHasPinMesh 检测切换。
+// Procedural posts are only a fallback for assets without authored sockets.
 const POST_R = 0.0045;
 const POST_H = 0.022;
 const postGeo = new THREE.CylinderGeometry(POST_R, POST_R * 1.25, POST_H, 12);
@@ -75,7 +73,45 @@ const postTipGeo = new THREE.SphereGeometry(POST_R * 0.9, 10, 8);
 const postMatRed = new THREE.MeshStandardMaterial({ color: 0xc23b32, roughness: 0.5, metalness: 0.1 });
 const postMatBlack = new THREE.MeshStandardMaterial({ color: 0x2c2c30, roughness: 0.5, metalness: 0.1 });
 const postTipMat = new THREE.MeshStandardMaterial({ color: 0xb8bec8, roughness: 0.35, metalness: 0.85 });
-const PIN_NAME_RE = /^pin/i; // 与提取器 is_pin_node 判定同源
+const PIN_NAME_RE = /^pin/i;
+const levelRing = new THREE.RingGeometry(0.0045, 0.009, 24);
+const levelIn = new THREE.MeshBasicMaterial({ color: 0x59ff65, toneMapped: false });
+const levelOut = new THREE.MeshBasicMaterial({ color: 0xff542d, toneMapped: false });
+
+function addLevelIndicator(group, point, index, output) {
+  const ring = new THREE.Mesh(levelRing, output ? levelOut : levelIn);
+  ring.name = `Level ${index}`;
+  ring.userData.pinIndex = index;
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.copy(point);
+  ring.position.y += 0.0024;
+  ring.visible = false;
+  ring.raycast = () => {};
+  group.add(ring);
+  return ring;
+}
+
+const gateStrip = (color, emissive) => new THREE.MeshStandardMaterial({
+  color, emissive, emissiveIntensity: emissive ? 1.5 : 0, side: THREE.DoubleSide,
+  polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+});
+const gateLow = gateStrip(0x304043, 0);
+const gateInputHigh = gateStrip(0x59ff65, 0x33ff41);
+const gateOutputHigh = gateStrip(0xff542d, 0xff3611);
+
+function bindGateLights(group, clone) {
+  const lights = [];
+  // Unity's serialized Displays order is not the numeric order of the strips.
+  const names = group.userData.pinLocal.length === 2 ? ["Input", "Output"] : ["Input_2", "Input_1", "Output"];
+  for (const [pin, name] of names.entries()) {
+    const mesh = clone.getObjectByName(name) ?? clone.getObjectByName(name.replace("_", " "));
+    if (!mesh?.isMesh) continue;
+    const output = name === "Output";
+    mesh.material = gateLow;
+    lights.push({ mesh, pin, key: output ? "状态" : `输入${pin}`, low: gateLow, high: output ? gateOutputHigh : gateInputHigh });
+  }
+  group.userData.gateLights = lights;
+}
 
 // --- 烧毁警示箭头（Unity CircuitComponent.RenderArrow 一比一）---
 // 几何抽自 unity/Assets/Circuits/Effects/Arrows/Arrow.FBX（6 顶点 8 三角，
@@ -114,34 +150,39 @@ export async function createComponent(modelId, { pickable = true } = {}) {
   const size = box.getSize(new THREE.Vector3());
   group.userData.size = size;
 
-  // Unity 保真：不做 recenter。prefab 根原点即桌面接触点与旋转中心
-  // （Unity 里元件根节点 y=桌面高度、模型自根向上长、旋转绕根）。
-  // 引线端点用 catalog 的 pin 数据（与 GLB 节点矩阵同源，tools/fix_pins.py）。
+  // Keep the prefab's origin for placement and rotation. Use real socket tips
+  // in component space so picking and the two ends of each wire agree.
   group.add(clone);
   if (modelId === "Logic Input" || modelId === "Logic Output") attachIndicator(group, modelId === "Logic Input");
 
   const pins = pinsOf(modelId);
-  if (pins.length) {
-    // Some GLBs mirror X; the byte boards store the base, not the tip.
-    // Match by socket number, never by side or traversal order: picking and
-    // both wire ends must use the same saved index even after rotation.
-    for (let i = 0; i < pins.length; i++) {
-      const socket = clone.getObjectByName(`Pin_${i + 1}`) ?? clone.getObjectByName(`Pin ${i + 1}`);
-      if (!socket?.isMesh) continue;
-      const bounds = new THREE.Box3().setFromObject(socket, true);
-      if (bounds.isEmpty()) continue;
-      const point = bounds.getCenter(new THREE.Vector3());
-      point.y = bounds.max.y - 0.002;
-      pins[i].position = group.worldToLocal(point).toArray();
+  const spec = chipSpec(modelId);
+  const sockets = pins.map((pin, i) => spec
+    ? clone.getObjectByName(`Pin_${i + 1}`) ?? clone.getObjectByName(`Pin ${i + 1}`)
+    : terminalSocket(clone, pin));
+  for (const [i, socket] of sockets.entries()) {
+    if (!socket) continue;
+    const bounds = new THREE.Box3().setFromObject(socket, true);
+    if (bounds.isEmpty()) continue;
+    const point = bounds.getCenter(new THREE.Vector3());
+    // Generated chips have a thin metal ring at the top, not a full post.
+    point.y = bounds.max.y - Math.min(0.002, (bounds.max.y - bounds.min.y) * 0.2);
+    if (modelId === "Multimeter") {
+      // The probe's wire exits the side of the housing, not its top centre.
+      const exit = socket.children.find((node) => /^Wire[ _]Position(?:_\d+)?$/.test(node.name));
+      exit?.getWorldPosition(point);
+      if (i === 0) group.userData.meterProbe = { socket, tip: socket.worldToLocal(point.clone()) };
     }
+    pins[i].position = group.worldToLocal(point).toArray();
   }
+  if (modelId === "Multimeter") group.userData.meterKnob = clone.getObjectByName("SwitchKnob") ?? clone.getObjectByName("对象055");
+  if (modelId === "Slide Rheostat") group.userData.slider = clone.getObjectByName("Slider");
   group.userData.pinMarkers = [];
   const anchors = new THREE.Group();
   anchors.name = "pins";
   group.add(anchors);
-  // GLB 自带 FBX pin 网格时跳过程序化柱（互斥，避免双重渲染）；
-  // 拾取球与 pinLocal 共用上面校准后的锚点，索引仍为存档的引脚序号。
-  let glbHasPinMesh = false;
+  // A successfully matched socket can have an authored name without 'Pin'.
+  let glbHasPinMesh = sockets.some(Boolean);
   clone.traverse((o) => {
     if (o.isMesh && PIN_NAME_RE.test(o.name || "")) glbHasPinMesh = true;
   });
@@ -181,8 +222,14 @@ export async function createComponent(modelId, { pickable = true } = {}) {
     anchors.add(marker);
     group.userData.pinMarkers.push(marker);
   }
-  group.userData.pinLocal = pins.map((p) => new THREE.Vector3(p.position[0], p.position[1], p.position[2]));
+  // The marker and the wire must track the same vector when a probe moves.
+  group.userData.pinLocal = group.userData.pinMarkers.map((marker) => marker.position);
   group.userData.pinNames = pins.map((p) => p.name);
+  if (spec && !isByteBoard(modelId)) {
+    group.userData.levelIndicators = group.userData.pinLocal.map((point, i) =>
+      addLevelIndicator(group, point, i, spec.outputs.includes(i)));
+  }
+  if (modelId.endsWith(" Gate")) bindGateLights(group, clone);
   group.userData.pickable = pickable;
   // 烧毁警示箭头：默认隐藏，app.js updateArrows 按 el.broken 显示并驱动浮动
   const arrow = new THREE.Mesh(breakArrowGeo, breakArrowMat);
@@ -193,6 +240,30 @@ export async function createComponent(modelId, { pickable = true } = {}) {
   group.add(arrow);
   group.userData.arrow = arrow;
   return group;
+}
+
+// Both moving nodes are nested in X_MIRROR models. Their exported local X
+// translations are negated; the parent transforms still supply scale and yaw.
+// Return true only if an existing wire needs to be rerouted.
+export function syncComponentPose(el, group) {
+  const data = group.userData;
+  if (el.modelId === "Slide Rheostat" && data.slider && !el.broken) {
+    const position = THREE.MathUtils.clamp(Number(el.properties.滑块位置) || 0, 0, 1);
+    data.slider.position.x = -(0.05 - 0.1 * position);
+  }
+  if (el.modelId !== "Multimeter") return false;
+  const mode = multimeterMode(el);
+  if (mode === data.meterMode) return false;
+  data.meterMode = mode;
+  if (data.meterKnob) data.meterKnob.rotation.y = THREE.MathUtils.degToRad(MULTIMETER_MODES[mode].angle);
+  if (!data.meterProbe) return false;
+  const { socket, tip } = data.meterProbe;
+  const x = mode === 7 ? 0.0325 : 0.0455;
+  if (socket.position.x === -x) return false;
+  socket.position.x = -x;
+  const anchor = data.pinLocal[0];
+  group.worldToLocal(socket.localToWorld(anchor.copy(tip)));
+  return true;
 }
 
 export function pinWorld(group, index) {
@@ -284,13 +355,13 @@ export async function thumbnail(modelId, w = 240, h = 160) {
 }
 
 export function pinMeshAt(group, point) {
-  const anchors = group.getObjectByName("pins");
-  if (!anchors) return null;
+  const markers = group.userData.pinMarkers;
+  if (!markers) return null;
   let best = null;
-  let bestD = PIN_RADIUS * 3.5;
+  let bestD = POST_R * 3.5;
   const p = point.clone();
   group.worldToLocal(p);
-  for (const m of anchors.children) {
+  for (const m of markers) {
     const d = m.position.distanceTo(p);
     if (d < bestD) {
       bestD = d;

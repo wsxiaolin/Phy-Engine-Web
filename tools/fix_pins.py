@@ -4,6 +4,9 @@
 Use the same endpoint calculation as extract_components.py: the serialized
 WirePosition transform, or BoxCollider.center transformed through the pin's
 full S/R/T chain when WirePosition is null. Coordinates are mirrored on X.
+For a real CircuitComponent, the serialized prefab root Transform is excluded
+from the local pin coordinate; synthetic fixtures without a root MonoBehaviour
+keep the legacy full chain.
 
 Example (Unity checkout is read-only; only the selected catalog entries change):
   python3 tools/fix_pins.py --unity-root /path/to/Physics-Lab-main \
@@ -29,10 +32,15 @@ def qrot(q, v):
     return [x + 2*(qy*t[2]-qz*t[1]), y + 2*(qz*t[0]-qx*t[2]), z + 2*(qx*t[1]-qy*t[0])]
 
 
-def transform_point(transforms, tr, point=(0, 0, 0)):
-    """Unity TransformPoint: apply this node and every ancestor, in S/R/T order."""
+def transform_point(transforms, tr, point=(0, 0, 0), root_transform=None):
+    """Apply a local point through its complete ancestor S/R/T chain.
+
+    Stop before the actual component root so its prefab pose is not part of
+    the component-local pin coordinate. With no root supplied, retain the
+    full legacy chain used by synthetic fixtures.
+    """
     v = list(point)
-    while True:
+    while tr is not root_transform:
         s = tr.get('m_LocalScale', {})
         v = [v[i] * s.get('xyz'[i], 1) for i in range(3)]
         q = tr.get('m_LocalRotation', {})
@@ -43,14 +51,39 @@ def transform_point(transforms, tr, point=(0, 0, 0)):
         if not father:
             return v
         tr = transforms[father]
+    return v
+
+
+def component_root_transform(pf, pin):
+    """Return the real CircuitComponent root transform, if the prefab identifies it."""
+    monobehaviours = pf.get('monobehaviours', {})
+    pin_id = next((fid for fid, candidate in monobehaviours.items() if candidate is pin), None)
+    if pin_id is None:
+        pin_go = pin.get('m_GameObject')
+        pin_id = next((fid for fid, candidate in monobehaviours.items()
+                       if candidate.get('m_GameObject') == pin_go), None)
+    if pin_id is None:
+        return None
+    for component in monobehaviours.values():
+        root_ref = component.get('m_GameObject')
+        refs = component.get('Pins') or []
+        if not isinstance(root_ref, dict) or not component.get('ModelID'):
+            continue
+        if not any(isinstance(ref, dict) and ref.get('fileID') == pin_id for ref in refs):
+            continue
+        root_go = root_ref.get('fileID')
+        return next((tr for tr in pf['transforms'].values()
+                     if tr.get('m_GameObject', {}).get('fileID') == root_go), None)
+    return None
 
 
 def pin_position(pf, pin, mirror=True):
     """Match CircuitComponent.OnPoolCreating, not the pin mesh's origin."""
     transforms = pf['transforms']
+    root_transform = component_root_transform(pf, pin)
     wire_id = (pin.get('WirePosition') or {}).get('fileID')
     if wire_id:
-        position = transform_point(transforms, transforms[wire_id])
+        position = transform_point(transforms, transforms[wire_id], root_transform=root_transform)
     else:
         go_id = pin['m_GameObject']['fileID']
         tr = next(t for t in transforms.values()
@@ -58,7 +91,8 @@ def pin_position(pf, pin, mirror=True):
         collider = next(data for cid, _, data in pf['go_comps'].get(go_id, [])
                         if cid == 65)
         center = collider.get('m_Center', {})
-        position = transform_point(transforms, tr, [center.get(a, 0) for a in 'xyz'])
+        position = transform_point(transforms, tr, [center.get(a, 0) for a in 'xyz'],
+                                   root_transform=root_transform)
     if mirror:
         position[0] = -position[0]
     return [round(v, 6) for v in position]

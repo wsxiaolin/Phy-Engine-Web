@@ -1,6 +1,5 @@
-// Unity component operations: Switches/*.cs, LogicInput.cs and PushTrigger.cs.
-// Only these confirmed models receive direct interaction behavior.
-const BINARY_MODELS = new Set(["Simple Switch", "Air Switch", "Logic Input"]);
+// Unity switches, logical input and the student power supply have direct controls.
+const BINARY_MODELS = new Set(["Simple Switch", "Air Switch", "Logic Input", "Student Source"]);
 export const isDoubleThrow = (modelId) => modelId === "SPDT Switch" || modelId === "DPDT Switch";
 export const isMomentary = (modelId) => modelId === "Push Switch";
 
@@ -13,8 +12,13 @@ export function switchState(element) {
     const resting = pushDefault(element);
     return element.switchPushed ? 1 - resting : resting;
   }
-  if (isDoubleThrow(element.modelId)) return doubleThrowState(element.properties["开关"]);
-  return binaryState(element.properties["开关"] ?? 0);
+  const props = element.properties;
+  if (isDoubleThrow(element.modelId)) return doubleThrowState(props.开关);
+  if (element.modelId === "Student Source" && props.开关 == null) {
+    // Older Web saves used an always-on DC source. Reading them must not add a switch.
+    return props.电压 != null && props.直流电压 == null && props.交流电压 == null ? 1 : 0;
+  }
+  return binaryState(props.开关 ?? 0);
 }
 
 export function interactionActions(element) {

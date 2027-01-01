@@ -986,6 +986,18 @@ body.side-open .experiment-info { display: none !important; }
   height: calc(45 * var(--u));
   color: #1f647d;
 }
+.insp-rows > .insp-position-lock {
+  margin: calc(20 * var(--u)) calc(34 * var(--u)) 0;
+  min-height: max(36px, calc(82 * var(--u)));
+  padding: calc(12 * var(--u)) calc(20 * var(--u));
+  border: 0;
+  border-radius: calc(16 * var(--u));
+  background: var(--blue-dark);
+  color: #fff;
+  font-size: max(13px, calc(34 * var(--u)));
+  font-weight: 600;
+}
+.insp-rows > .insp-position-lock:hover { background: #194e90; }
 .insp-actions {
   display: flex;
   gap: 10px;
@@ -1014,9 +1026,11 @@ body.side-open .experiment-info { display: none !important; }
 .row.editable:hover {
   background: #f4faff;
 }
-.row.editable .stat,
-.row.coordinate .stat {
+.row.editable .stat {
   color: var(--blue);
+}
+.row.coordinate:not(.editable) .stat {
+  color: #68727c;
 }
 #hud {
   display: none;
@@ -1377,8 +1391,10 @@ body.chart-open .toolcol.left {
 .wire-remove-pin {
   position: absolute;
   transform: translate(-50%, -50%);
-  width: max(34px, var(--cross-size));
-  height: max(34px, var(--cross-size));
+  width: var(--cross-hit);
+  height: var(--cross-hit);
+  border-radius: 50%;
+  touch-action: manipulation;
   display: grid;
   place-items: center;
   padding: 0;
@@ -1389,9 +1405,9 @@ body.chart-open .toolcol.left {
 }
 .wire-remove-pin[hidden] { display: none; }
 .wire-remove-pin svg {
+  --cross-size: clamp(14px, calc(32 * var(--u)), 18px);
   width: var(--cross-size);
   height: var(--cross-size);
-  overflow: visible;
   pointer-events: none;
 }
 #works-panel.panel {

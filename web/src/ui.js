@@ -4,18 +4,57 @@ import { StatisticsChart } from "./chart.js";
 import { isDoubleThrow, switchState } from "./interactions.js";
 import { multimeterDisplay } from "./meters.js";
 import { DIGITAL_CIRCUIT_MODELS, defaultProps } from "./state.js";
+import { formatDisplayByte } from "./byte-adapter.js";
 
-function summaryProperties({ modelId, properties }) {
+export function summaryProperties({ modelId, properties, broken }) {
+  if (modelId === "Fuse Component") return { 当前状态: broken ? "已熔断" : "完好" };
   const low = properties.低电平 ?? properties.低电平电压 ?? properties.低电准位 ?? properties.Ll;
   const high = properties.高电平 ?? properties.高电平电压 ?? properties.高电准位 ?? properties.Hl;
   if (!DIGITAL_CIRCUIT_MODELS.has(modelId) && modelId !== "Comparator" && (low == null || high == null)) return properties;
 
-  // 缺省电平只用于摘要，不把显示值写入旧存档或仿真参数。
-  const defaults = defaultProps(modelId);
-  return {
-    低电平: low ?? defaults.低电准位 ?? defaults.Ll ?? 0,
-    高电平: high ?? defaults.高电准位 ?? defaults.Hl ?? 3,
-  };
+  // Use the solver's level keys without adding defaults to imported files.
+  if (modelId === "Schmitt Trigger") {
+    const defaults = defaultProps(modelId);
+    return { 低电平: properties.低电准位 ?? low ?? defaults.低电准位, 高电平: properties.高电准位 ?? high ?? defaults.高电准位 };
+  }
+  return { 低电平: low ?? 0, 高电平: high ?? 3 };
+}
+
+const outputFields = [["电压", "V"], ["电流", "A"], ["功率", "W"]];
+const defaultReadings = outputFields.map(([key, unit]) => [`输出${key}`, key, unit]);
+const ledReadings = (colors) => colors.flatMap((color, index) =>
+  outputFields.map(([key, unit]) => [`${key} (${color})`, `${key}${index + 1}`, unit]));
+const dualReadings = ledReadings(["绿色", "红色"]);
+const rgbReadings = ledReadings(["红色", "绿色", "蓝色"]);
+
+export function measurementFields(modelId) {
+  if (modelId === "8bit Input" || modelId === "8bit Display") return [];
+  if (modelId === "Dual Light-Emitting Diode") return dualReadings;
+  if (modelId === "Color Light-Emitting Diode") return rgbReadings;
+  return defaultReadings;
+}
+
+export function isReadOnlyProperty(modelId, key) {
+  if (modelId === "Electricity Meter") return key === "示数";
+  if (modelId === "Fuse Component") return key === "开关";
+  // The LED adapter uses the forward drop, but the fixed PN model does not.
+  if (modelId === "Basic Diode" || modelId === "Photodiode") {
+    return ["前向压降", "击穿电压", "额定电流", "响应时间"].includes(key);
+  }
+  if (["Light-Emitting Diode", "Dual Light-Emitting Diode", "Color Light-Emitting Diode"].includes(modelId)) {
+    return key === "反向耐压" || key === "击穿电压";
+  }
+  return false;
+}
+
+export function formatMeasurement(value, unit) {
+  const n = Number(value);
+  return value != null && value !== "" && Number.isFinite(n) ? `${Number(n.toPrecision(5))} ${unit}` : "--";
+}
+
+export function hasReadings(stats) {
+  return "电压" in stats || "电流" in stats || "电流1" in stats || "电流2" in stats || "电流3" in stats
+    || "状态" in stats || "0" in stats;
 }
 
 const summaryNumber = new Intl.NumberFormat("en-US", { useGrouping: false, maximumFractionDigits: 2 });
@@ -31,13 +70,7 @@ function formatSummaryValue(value) {
   return magnitude < 1 ? String(Number(n.toPrecision(3))) : summaryNumber.format(n);
 }
 
-export function formatDisplayByte(statistics = {}) {
-  const value = Number(statistics["十进制"]) || 0;
-  return {
-    decimal: String(value),
-    binary: value.toString(2).padStart(8, "0"),
-  };
-}
+export { formatDisplayByte };
 
 export class UI {
   constructor() {
@@ -127,11 +160,13 @@ export class UI {
     dlg.querySelectorAll(".vdlg-tab").forEach((t) => {
       t.addEventListener("click", () => this.setValueDialogMode(t.dataset.mode));
     });
+    const validInput = (value, cfg) => this.vdlgInput.value.trim() !== "" && Number.isFinite(value)
+      && value >= cfg.min && value <= cfg.max && (!cfg.integer || Number.isInteger(value));
     const commitKeyboardValue = () => {
       const cfg = this._vdialogCfg;
       if (!cfg?.keyboardOnly) return;
       const value = Number(this.vdlgInput.value);
-      const valid = this.vdlgInput.value.trim() !== "" && Number.isFinite(value) && value >= cfg.min && value <= cfg.max;
+      const valid = validInput(value, cfg);
       this.vdlgInput.setAttribute("aria-invalid", String(!valid));
       if (!valid) return;
       cfg.value = value;
@@ -143,9 +178,11 @@ export class UI {
     };
     this.vdlgRange?.addEventListener("input", () => {
       const cfg = this._vdialogCfg;
+      if (!cfg) return;
       const ratio = Number(this.vdlgRange.value) / 1000;
       const raw = cfg.min > 0 ? cfg.min * (cfg.max / cfg.min) ** ratio : cfg.min + (cfg.max - cfg.min) * ratio;
-      const v = Math.min(cfg.max, Math.max(cfg.min, Number((Math.round(raw / cfg.step) * cfg.step).toFixed(8))));
+      const snapped = cfg.step ? Math.round(raw / cfg.step) * cfg.step : raw;
+      const v = Math.min(cfg.max, Math.max(cfg.min, Number(snapped.toPrecision(cfg.step ? 12 : 5))));
       cfg.value = v;
       cfg.lastAppliedValue = v;
       this.vdlgInput.value = String(v);
@@ -155,7 +192,7 @@ export class UI {
     this.vdlgInput?.addEventListener("input", () => {
       const cfg = this._vdialogCfg;
       const v = Number(this.vdlgInput.value);
-      const valid = this.vdlgInput.value.trim() !== "" && Number.isFinite(v) && v >= cfg.min && v <= cfg.max;
+      const valid = validInput(v, cfg);
       this.vdlgInput.setAttribute("aria-invalid", String(!valid));
       if (valid) {
         cfg.value = v;
@@ -194,8 +231,7 @@ export class UI {
   _fmtTick(v) {
     const u = this._vdialogCfg?.unit || "";
     const n = Number(v);
-    const a = Math.abs(n);
-    const s = String(Number(n.toFixed(a >= 100 ? 0 : a >= 10 ? 1 : 2)));
+    const s = String(Number(n.toPrecision(5)));
     return u ? `${s}${u}` : s;
   }
 
@@ -215,7 +251,8 @@ export class UI {
     this._vdialogCfg = cfg;
     cfg.lastAppliedValue = cfg.value;
     this.vdlgInput.setAttribute("aria-invalid", "false");
-    this.vdlgInput.inputMode = cfg.keyboardOnly ? "text" : "decimal";
+    // Mobile decimal keyboards can omit the minus sign.
+    this.vdlgInput.inputMode = cfg.min < 0 || cfg.keyboardOnly || cfg.step === 0 ? "text" : cfg.integer ? "numeric" : "decimal";
     this.vdialog.querySelector('.vdlg-tab[data-mode="slider"]')?.classList.toggle("hidden", !!cfg.keyboardOnly);
     if (this.vdlgTitle) this.vdlgTitle.textContent = cfg.title;
     if (this.vdlgUnit) this.vdlgUnit.textContent = cfg.unit || "";
@@ -245,6 +282,7 @@ export class UI {
   }
 
   closeValueDialog() {
+    this._vdialogCfg?.onClose?.();
     this._vdialogCfg = null;
     this.vdialog?.classList.add("hidden");
     if (this.vdlgInput) this.vdlgInput.blur();
@@ -425,7 +463,8 @@ export class UI {
       head.appendChild(button);
     }
     this.componentSummary.appendChild(head);
-    const stats = Object.entries(summaryProperties(element)).filter(([key]) => key !== "拔出" && !(key === "开关" && isDoubleThrow(element.modelId))).slice(0, 2);
+    const stats = Object.entries(summaryProperties(element)).filter(([key]) =>
+      key !== "锁定" && key !== "拔出" && !(key === "开关" && isDoubleThrow(element.modelId))).slice(0, 2);
     for (const [key, value] of stats) {
       const row = document.createElement("div");
       row.className = "summary-row";
@@ -465,7 +504,7 @@ export class UI {
     document.body.classList.toggle("side-open", open);
   }
 
-  showInspector(title, rows, onRotate, onDelete, onRepair) {
+  showInspector(title, rows, onDelete, onRepair) {
     const scrollTop = this.inspector.scrollTop;
     this.inspTitle.textContent = title;
     this.inspRows.innerHTML = "";
@@ -488,6 +527,15 @@ export class UI {
           : '<path d="M8 18v3h8v-3M9 16c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9Z" fill="none" stroke="currentColor" stroke-width="1.5"/>';
         h.append(icon, document.createTextNode(row.label));
         this.inspRows.appendChild(h);
+        continue;
+      }
+      if (row.type === "position-lock") {
+        const lock = document.createElement("button");
+        lock.type = "button";
+        lock.className = "btn insp-position-lock";
+        lock.textContent = row.label;
+        lock.onclick = row.onClick;
+        this.inspRows.appendChild(lock);
         continue;
       }
       if (row.type === "note") {
@@ -568,13 +616,6 @@ export class UI {
       b.onclick = onRepair;
       actions.appendChild(b);
     }
-    if (onRotate) {
-      const b = document.createElement("button");
-      b.className = "btn";
-      b.textContent = "旋转";
-      b.onclick = onRotate;
-      actions.appendChild(b);
-    }
     if (onDelete) {
       const b = document.createElement("button");
       b.className = "btn danger";
@@ -614,28 +655,36 @@ export class UI {
   updateInspectorStats(element) {
     if (!element || this.inspector.classList.contains("hidden")) return;
     const stats = element.statistics || {};
-    const fmt = (value, unit) => `${String(Number(Number(value || 0).toFixed(2)))} ${unit}`;
-    const values = { 输出电压: fmt(stats.电压, "V"), 输出电流: fmt(stats.电流, "A"), 输出功率: fmt(stats.功率, "W"), 输出状态: Number(stats.状态) ? "H" : "L" };
+    const values = { 输出状态: Number(stats.状态) === 1 ? "H" : "L" };
+    for (const [label, key, unit] of measurementFields(element.modelId)) values[label] = formatMeasurement(stats[key], unit);
     if (element.modelId === "Multimeter") values["屏显读数"] = multimeterDisplay(element, stats) || "—";
-    if (element.modelId === "8bit Display") {
-      const display = formatDisplayByte(stats);
+    if (element.modelId === "Electricity Meter") values.示数 = formatMeasurement(element.properties?.示数 ?? stats.示数 ?? 0, "Wh");
+    if (element.modelId === "Fuse Component") values.当前状态 = summaryProperties(element).当前状态;
+    const byteInput = element.modelId === "8bit Input";
+    const byteBoard = byteInput || element.modelId === "8bit Display";
+    if (byteBoard) {
+      const display = formatDisplayByte(byteInput ? element.properties : stats);
       values["十进制显示值"] = display.decimal;
       values["二进制显示值"] = display.binary;
+      values["十六进制显示值"] = display.hex;
+      values["ASCII显示值"] = display.ascii;
     }
-    for (const row of this.inspRows.querySelectorAll(".row[data-property]")) {
+    // A setting and a measurement can share a label, e.g. battery voltage.
+    for (const row of this.inspRows.querySelectorAll(".row[data-property]:not(.editable)")) {
       const value = values[row.dataset.property];
       const stat = row.querySelector(".stat");
-      if (value !== undefined && stat) {
+      if (value !== undefined && stat && stat.textContent !== value) {
         stat.replaceChildren();
         this.setStatistic(stat, value);
       }
     }
     const status = this.inspRows.querySelector(".insp-note .row-label");
-    if (status) status.lastChild.textContent = " " + ("电压" in stats || "电流" in stats || "状态" in stats ? "已通电" : "尚未通电");
+    const powered = byteBoard ? "0" in stats : hasReadings(stats);
+    if (status) status.lastChild.textContent = " " + (powered ? "已通电" : "尚未通电");
   }
 
   setStatistic(element, value) {
-    const match = String(value ?? "").match(/^(.*?)\s+(V|A|W|Ω|F|H|Hz|°)$/);
+    const match = String(value ?? "").match(/^(.*?)\s+(V|A|W|Wh|Ω|F|H|Hz|s|lx|°|°C|A\/V²|V⁻¹)$/);
     if (!match) { element.textContent = value; return; }
     const unit = document.createElement("span");
     unit.className = "stat-unit";
@@ -644,7 +693,9 @@ export class UI {
   }
 
   hideInspector() {
+    if (this._vdialogCfg) this.closeValueDialog();
     this.inspector.classList.add("hidden");
+    this.inspRows.replaceChildren();
     this.chart.close();
     this.syncSidePanel();
   }

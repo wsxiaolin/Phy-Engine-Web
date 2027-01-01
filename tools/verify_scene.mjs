@@ -53,7 +53,7 @@ const setup = await page.evaluate(async () => {
 });
 console.log("STATS:", JSON.stringify(setup.stats, null, 1).slice(0, 500));
 
-// 数值断言：电池 3V 默认? DEFAULT_PROPS 电池=3 → 电流 = 3/100 = 0.03
+// 显式 3V 电池和 100Ω 电阻，内阻默认 0.5Ω：I = 3/(100+0.5) ≈ 0.02985A，与 0.03A 的偏差小于 0.001A。
 const s = Object.fromEntries(setup.stats.map((x) => [x.id, x.stat]));
 const ok = s["Battery Source"] && Math.abs((s["Battery Source"].电压 || 0) - 3) < 1e-6
   && Math.abs(Math.abs(s["Battery Source"].电流) - 0.03) < 1e-3

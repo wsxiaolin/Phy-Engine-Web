@@ -49,7 +49,7 @@ try {
     app.select(null);
     return { full: full.id, half: half.id, timer: timer.id, a: a.id, b: b.id, cin: cin.id, sum: sum.id, carry: carry.id };
   });
-  for (const [id, expected] of [[parts.full, ['S', 'Cout', 'B', 'Cin', 'A']], [parts.half, ['S', 'C', 'B', 'A']], [parts.timer, ['Ground', 'Trig', 'Out', 'Reset', 'Ctrl', 'Thr', 'Dis', 'V+']]]) {
+  for (const [id, expected] of [[parts.full, ['S', 'C', 'A', 'B', 'Cin']], [parts.half, ['S', 'C', 'A', 'B']], [parts.timer, ['V+', 'Dis', 'Thr', 'Ctrl', 'Trig', 'Out', 'Reset', 'Ground']]]) {
     const model = await page.evaluate(id => {
       const group = window.__app.elementObjects.get(id);
       return { pins: group.userData.pinNames, ink: !!group.getObjectByName('Board silkscreen'), sockets: group.userData.pinNames.map((_, i) => !!group.getObjectByName(`Pin ${i + 1} socket`)) };
@@ -87,7 +87,7 @@ try {
     await clickPin(source, await firstPin(source));
     await clickPin(parts.full, pin);
   }
-  for (const [target, pin] of [[parts.sum, 'S'], [parts.carry, 'Cout']]) {
+  for (const [target, pin] of [[parts.sum, 'S'], [parts.carry, 'C']]) {
     await clickPin(parts.full, pin);
     await clickPin(target, await firstPin(target));
   }
@@ -104,7 +104,7 @@ try {
     const wires = JSON.parse(doc.Experiment.StatusSave).Wires;
     return { rows, ends: wires.map(w => w.Source === full ? w.SourcePin : w.TargetPin) };
   }, parts);
-  assert.deepEqual(result.ends, [4, 2, 3, 0, 1]);
+  assert.deepEqual(result.ends, [2, 3, 4, 0, 1]);
   assert.deepEqual(result.rows, [[0, 0], [1, 0], [1, 0], [0, 1], [1, 0], [0, 1], [0, 1], [1, 1]]);
   await capture('wired-logic-chips');
   const halfResult = await page.evaluate(({ full, half, a, b, sum, carry }) => {
