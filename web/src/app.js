@@ -1815,14 +1815,10 @@ export class App {
   }
 
   showWireDisconnect(wires, { keepPending = false } = {}) {
+    if (!wires.length) return; // 红叉只用于断开已有导线。
     if (!keepPending) this.cancelWire();
     this.rails.wireDeleteSelection = wires;
     const keys = new Set();
-    const cancelOnly = keepPending && !wires.length;
-    if (cancelOnly) {
-      const { id, pinIndex } = this.rails.pendingWire;
-      keys.add(`${id}:${pinIndex}`);
-    }
     for (const wire of wires) {
       keys.add(`${wire.source}:${wire.sourcePin}`);
       keys.add(`${wire.target}:${wire.targetPin}`);
@@ -1836,7 +1832,7 @@ export class App {
         <path d="M4 8L28 28M4 28L28 5" stroke="#810e0a"/>
         <path d="M4 5L28 25M4 25L28 2" stroke="#d51c12"/>
       </svg>`;
-      button.setAttribute("aria-label", cancelOnly ? "取消接线" : "断开此导线");
+      button.setAttribute("aria-label", "断开此导线");
       button.dataset.pin = key;
       let armed = false;
       button.addEventListener("pointerdown", (event) => {
@@ -1850,7 +1846,6 @@ export class App {
         // the canvas tap. Only a new press on the cross may remove the wire.
         if (event.detail > 0 && !armed) return;
         armed = false;
-        if (cancelOnly) return this.cancelWire();
         const selected = this.rails.wireDeleteSelection || [];
         const wire = selected.find((candidate) =>
           `${candidate.source}:${candidate.sourcePin}` === key || `${candidate.target}:${candidate.targetPin}` === key);
