@@ -84,19 +84,31 @@ export function isSupported(modelId) {
   return SUPPORTED.has(modelId);
 }
 
-// Local pin anchors (metres, component space). Chips have no literal pins in the
-// prefab; positions follow ChipComponent.OnPoolCreating (outputs left, inputs right).
+export function isByteBoard(modelId) {
+  return modelId === "8bit Input" || modelId === "8bit Display";
+}
+
+// Local pin anchors (metres, component space).
 export function pinsOf(modelId) {
   const entry = byId(modelId);
   if (!entry) return [];
-  // Chips whose interface names live in chips.json use the board layout, so
-  // socket labels and wiring anchors share the same names and positions.
-  const detailed = chipBoardPins(modelId, chipSpec(modelId));
+  const spec = chipSpec(modelId);
+  if (isByteBoard(modelId)) {
+    // Pin 1..8 = PL 0..7 = b7..b0. Both boards have two banks of four,
+    // even though all eight pins have the same electrical direction.
+    const sockets = entry.pins?.length === 8 ? entry.pins : [];
+    const rows = [-0.07, -0.023, 0.023, 0.07];
+    return Array.from({ length: 8 }, (_, i) => ({
+      name: spec?.pins?.[i] ?? `b${7 - i}`,
+      position: sockets[i]?.position ?? [i < 4 ? -0.06 : 0.06, 0.02, rows[i % 4]],
+      isPositive: modelId === "8bit Input",
+    }));
+  }
+  const detailed = chipBoardPins(modelId, spec);
   if (detailed) return detailed;
   if (entry.pins && entry.pins.length) {
     return entry.pins.map((p, i) => ({ name: p.name || `Pin ${i + 1}`, position: p.position, isPositive: !!p.isPositive }));
   }
-  const spec = chipSpec(modelId);
   if (!spec) return [];
   const outN = spec.outputs.length;
   const inN = spec.inputs.length;

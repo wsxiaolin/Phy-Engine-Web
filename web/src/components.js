@@ -1,3 +1,4 @@
+import { alignIndicator, attachIndicator } from "./logic-indicator.js";
 import { chipBoardPins } from "./logic-chip-layout.js";
 import { detailLogicChip } from "./logic-chip-model.js";
 import * as THREE from "three";
@@ -24,8 +25,11 @@ async function template(modelId) {
         if (o.material && o.material.map) o.material.map.colorSpace = THREE.SRGBColorSpace;
       }
     });
-    const chipPins = chipBoardPins(modelId, chipSpec(modelId));
+    // Only template boards need generated sockets. Never overlay a second
+    // set on a board with authored terminals (including both byte boards).
+    const chipPins = entry.pins?.length ? null : chipBoardPins(modelId, chipSpec(modelId));
     if (chipPins || modelId === "Schmitt Trigger") detailLogicChip(src, entry.FriendlyName, chipPins);
+    if (modelId === "Logic Input" || modelId === "Logic Output") alignIndicator(src, modelId === "Logic Input");
     templateCache.set(modelId, src);
     notifyPortalResourceProgress("component", "ready", undefined, generation);
     return src;
@@ -35,10 +39,23 @@ async function template(modelId) {
   }
 }
 
-const PIN_RADIUS = 0.008;
-const pinGeo = new THREE.SphereGeometry(PIN_RADIUS, 10, 8);
-const pinMatIdle = new THREE.MeshBasicMaterial({ color: 0xffdc51, transparent: true, opacity: 0.4, depthWrite: false });
-const pinMatHot = new THREE.MeshBasicMaterial({ color: 0x2f7de1 });
+// Place soft light behind the opaque socket surface, not a translucent
+// sphere over its cap. Three overlapping sprites follow the post at any pitch.
+function pinLight(opacity) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  const gradient = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gradient.addColorStop(0, '#ffda32');
+  gradient.addColorStop(0.48, '#ffd02c9a');
+  gradient.addColorStop(1, '#ffcf2200');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 64, 64);
+  return new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), opacity,
+    depthWrite: false, blending: THREE.NormalBlending, toneMapped: false });
+}
+const pinMatIdle = pinLight(0.32);
+const pinMatHot = pinLight(0.49);
 
 // 接线柱来源二选一（2026-10-21 起默认 GLB 网格）：
 // - GLB 内置 FBX pin 网格（提取器 KEEP_PIN_MESHES=1 + 基础件.FBX Geometric
@@ -96,13 +113,15 @@ export async function createComponent(modelId, { pickable = true } = {}) {
   // （Unity 里元件根节点 y=桌面高度、模型自根向上长、旋转绕根）。
   // 引线端点用 catalog 的 pin 数据（与 GLB 节点矩阵同源，tools/fix_pins.py）。
   group.add(clone);
+  if (modelId === "Logic Input" || modelId === "Logic Output") attachIndicator(group, modelId === "Logic Input");
 
   const pins = pinsOf(modelId);
-  if (byId(modelId)?.Categories?.includes("逻辑电路")) {
-    // The authored logic GLBs may mirror the positions in the catalog. Keep
-    // the saved index, but use the top of that numbered socket as the anchor.
+  if (pins.length) {
+    // Some GLBs mirror X; the byte boards store the base, not the tip.
+    // Match by socket number, never by side or traversal order: picking and
+    // both wire ends must use the same saved index even after rotation.
     for (let i = 0; i < pins.length; i++) {
-      const socket = clone.getObjectByName(`Pin_${i + 1}`);
+      const socket = clone.getObjectByName(`Pin_${i + 1}`) ?? clone.getObjectByName(`Pin ${i + 1}`);
       if (!socket?.isMesh) continue;
       const bounds = new THREE.Box3().setFromObject(socket, true);
       if (bounds.isEmpty()) continue;
@@ -116,7 +135,7 @@ export async function createComponent(modelId, { pickable = true } = {}) {
   anchors.name = "pins";
   group.add(anchors);
   // GLB 自带 FBX pin 网格时跳过程序化柱（互斥，避免双重渲染）；
-  // marker 拾取球与 pinLocal（导线端点/交互）不受影响，仍按 catalog 生成。
+  // 拾取球与 pinLocal 共用上面校准后的锚点，索引仍为存档的引脚序号。
   let glbHasPinMesh = false;
   clone.traverse((o) => {
     if (o.isMesh && PIN_NAME_RE.test(o.name || "")) glbHasPinMesh = true;
@@ -140,8 +159,15 @@ export async function createComponent(modelId, { pickable = true } = {}) {
       tip.userData.isPin = true;
       anchors.add(tip);
     }
-    // 拾取球（比柱身大，hover/连线命中用）
-    const marker = new THREE.Mesh(pinGeo, pinMatIdle.clone());
+    // pickPin projects the anchor itself; the glow must never intercept hits.
+    const marker = new THREE.Group();
+    for (const dy of [0, -0.008, -0.016]) {
+      const glow = new THREE.Sprite(pinMatIdle);
+      glow.position.y = dy;
+      glow.scale.setScalar(0.027);
+      glow.raycast = () => {};
+      marker.add(glow);
+    }
     marker.position.set(px, py, pz);
     marker.userData.pinIndex = i;
     marker.userData.pinName = pins[i].name;
@@ -171,22 +197,16 @@ export function pinWorld(group, index) {
 }
 
 export function setPinsVisible(group, visible) {
-  const anchors = group.getObjectByName("pins");
-  if (!anchors) return;
-  anchors.children.forEach((m) => {
-    // 金属柱常驻；仅切换拾取标记球
-    if (m.geometry === pinGeo) {
-      m.visible = visible;
-      if (!m.userData.hot) m.scale.setScalar(visible ? 1.45 : 1);
-    }
-  });
+  for (const marker of group.userData.pinMarkers) {
+    marker.userData.show = visible;
+    marker.visible = visible || !!marker.userData.hot;
+  }
 }
 
-export function highlightPin(mesh, on) {
-  if (!mesh) return;
-  if (mesh.geometry !== pinGeo) return; // 金属柱共享材质，不做换色
-  mesh.material = on ? pinMatHot : pinMatIdle;
-  mesh.scale.setScalar(on ? 1.6 : 1);
+export function highlightPin(marker, on) {
+  marker.userData.hot = on;
+  marker.visible = on || !!marker.userData.show;
+  for (const glow of marker.children) glow.material = on ? pinMatHot : pinMatIdle;
 }
 
 // ---- offscreen palette thumbnails ---------------------------------------

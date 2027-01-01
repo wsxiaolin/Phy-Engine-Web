@@ -24,7 +24,7 @@ function makeSilkscreen(title, pins, board) {
   }
   ctx.textAlign = 'center';
   ctx.font = '600 37px "Noto Sans CJK SC", "Microsoft YaHei", sans-serif';
-  ctx.fillText(title, 256, 397, 263);
+  ctx.fillText(title, 256, 422, 263);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.generateMipmaps = true;

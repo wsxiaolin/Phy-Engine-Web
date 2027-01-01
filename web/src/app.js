@@ -3,7 +3,7 @@ import { initScene, loadRoom, TABLE_Y, tablePlane } from "./scene.js";
 import { createComponent, pinWorld, setPinsVisible, highlightPin, thumbnail } from "./components.js";
 import { WireSystem } from "./wires.js";
 import { UI, formatDisplayByte } from "./ui.js";
-import { Experiment, defaultProps } from "./state.js";
+import { DIGITAL_CIRCUIT_MODELS, Experiment, defaultProps } from "./state.js";
 import { initEngine, Engine } from "./engine.js";
 import { byId, isSupported, pinsOf } from "./catalog.js";
 import { METER_MODELS, MULTIMETER_MODES, expandMeters, meterStatistics, multimeterDisplay, pinWiredOf, pointerAngle } from "./meters.js";
@@ -16,16 +16,13 @@ import { applyInteraction, interactionActions, isDoubleThrow, isMomentary, isPus
 const SNAP = 0; // Unity has no grid snapping; free continuous placement.
 const TABLE_HALF_X = 0.74;
 const TABLE_HALF_Z = 0.7;
-const DIGITAL_CIRCUIT_MODELS = new Set([
-  "Logic Input", "Logic Output", "8bit Input", "8bit Display",
-  "Or Gate", "And Gate", "Nand Gate", "Nor Gate", "Xor Gate", "Xnor Gate",
-  "Imp Gate", "Nimp Gate", "Yes Gate", "No Gate", "Schmitt Trigger",
-  "JK Flipflop", "T Flipflop", "Real-T Flipflop", "Multiplier", "D Flipflop",
-  "Half Adder", "Full Adder", "Half Subtractor", "Full Subtractor", "Counter", "Random Generator",
-]);
 
 const snap = (v) => (SNAP > 0 ? Math.round(v / SNAP) * SNAP : v);
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+// 接线时给手指留一点抖动余量，避免轻点变成拖线。
+const movedPastWireTap = (press, e) => e.pointerType === "touch"
+  ? Math.hypot(e.clientX - press.px, e.clientY - press.py) > 8
+  : movedPastTap(press, e);
 
 // 属性单位与数值选择范围（对应客户端属性面板与蓝色数值弹窗）
 const PROP_UNIT = {
@@ -595,22 +592,7 @@ export class App {
       this._cameraDrag = null;
       if (this._activePtrs.size === 0) this.world.controls.enabled = true;
       this.finishComponentPointer(e);
-      const junction = this._wireJunctionPress;
-      if (junction?.pointerId === e.pointerId) {
-        this._wireJunctionPress = null;
-        this.showWireDisconnect(junction.wires);
-        return;
-      }
-      // 拖动连线收尾（Unity: 按住 pin 拖线松手落 pin）：松手点命中 pin 且
-      // 非起点 → 完成接线。同 pin 松手不在此处理（留待点击语义二次取消）。
-      if (this.rails.pendingWire && this._activePtrs.size === 0) {
-        this.setPointer(e);
-        const pinHit = this.pickPin(e.clientX, e.clientY);
-        const p = this.rails.pendingWire;
-        if (pinHit && (pinHit.group.userData.elementId !== p.id || pinHit.pin.userData.pinIndex !== p.pinIndex)) {
-          this.handlePin(pinHit.group, pinHit.pin.userData.pinIndex);
-        }
-      }
+      this.finishWirePointer(e);
     };
     el.addEventListener("pointermove", (e) => this.onPointerMove(e));
     el.addEventListener("pointerup", release);
@@ -621,23 +603,28 @@ export class App {
       this.world.controls.enabled = true;
       this.cancelWire();
     });
-    el.addEventListener("lostpointercapture", (e) => this.finishComponentPointer(e, true));
+    el.addEventListener("lostpointercapture", (e) => {
+      this.finishComponentPointer(e, true);
+      // 正常松手也会失去捕获，但此时按压记录已被消费，不能取消待接的起点。
+      if (this._wirePress?.pointerId === e.pointerId) {
+        this._activePtrs.delete(e.pointerId);
+        this.cancelWire();
+      }
+    });
     // Mouse release can occur outside the canvas; capture also covers touch.
     window.addEventListener("pointerup", (e) => this.finishComponentPointer(e, !this.pointerInsideCanvas(e.clientX, e.clientY)));
     window.addEventListener("pointercancel", (e) => this.finishComponentPointer(e, true));
-    window.addEventListener("blur", () => {
+    const cancelPointers = () => {
       this.finishComponentPointer(null, true);
       this.releaseMomentary();
       this.cancelWire();
       this._activePtrs.clear();
       this._cameraDrag = null;
       this.world.controls.enabled = true;
-    });
+    };
+    window.addEventListener("blur", cancelPointers);
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) {
-        this.finishComponentPointer(null, true);
-        this.releaseMomentary();
-      }
+      if (document.hidden) cancelPointers();
     });
     el.addEventListener("contextmenu", (e) => e.preventDefault());
     // Unity: scroll wheel rotates the hovered/selected component in 30° steps.
@@ -765,6 +752,10 @@ export class App {
   // 返回 true = 本次按下命中交互（拖元件/pin/接线/放置），触摸端据此暂禁相机旋转
   onPointerDown(e) {
     if (e.button === 2) {
+      if (this.rails.pendingWire || this.rails.wireDeleteSelection) {
+        this.cancelWire();
+        return true;
+      }
       // right-click: rotate hovered/selected
       this.setPointer(e);
       const p = this.pick();
@@ -773,7 +764,7 @@ export class App {
       return false;
     }
     if (e.button !== 0) return false;
-    if (this.rails.dragging || this._momentary) return true;
+    if (this.rails.dragging || this._momentary || this._wirePress) return true;
     this.setPointer(e);
 
     if (this.rails.placing) {
@@ -785,22 +776,27 @@ export class App {
     const pinHit = this.pickPin(e.clientX, e.clientY);
     if (pinHit) {
       const pinIndex = pinHit.pin.userData.pinIndex;
-      const wires = this.rails.pendingWire ? [] : this.wiresAtPin(pinHit.group.userData.elementId, pinIndex);
-      if (wires.length) {
-        // A stationary tap opens disconnect controls; a drag can add a branch
-        // directly from the same already-connected terminal.
-        this._wireJunctionPress = { ...pinHit, pinIndex, wires, pointerId: e.pointerId, px: e.clientX, py: e.clientY };
-        this.canvas.setPointerCapture(e.pointerId);
-      } else {
-        this.handlePin(pinHit.group, pinIndex);
-      }
+      const pending = this.rails.pendingWire;
+      if (!pending) this.beginWire(pinHit.group, pinIndex);
+      // 按下只锁定候选端子；松手前仍可取消或切换为双指缩放。
+      this._wirePress = {
+        pointerId: e.pointerId, px: e.clientX, py: e.clientY, pin: pinHit.pin, moved: false,
+        first: !pending,
+        fromSource: !pending || (pending.id === pinHit.group.userData.elementId && pending.pinIndex === pinIndex),
+      };
+      this.canvas.setPointerCapture(e.pointerId);
+      return true;
+    }
+    // 点偏到元件本体或空白处只取消，不顺带拨开关、拖元件或选导线。
+    if (this.rails.pendingWire) {
+      this.cancelWire();
+      this.ui.toast("已取消接线");
       return true;
     }
 
     const p = this.pick();
     if (p) {
       const id = p.group.userData.elementId;
-      if (this.rails.pendingWire) return true;
       if (this.rails.selection !== id) this.select(p.group);
       const element = this.experiment.getElement(id);
       if (element && !element.locked) {
@@ -822,21 +818,12 @@ export class App {
     }
 
     // 导线点选（Unity: 点导线选中，Delete 删除；触屏无 Delete → 选中后出属性卡删除钮）
-    if (!this.rails.pendingWire) {
-      const wHits = this.raycaster.intersectObjects(this.wireSystem.group.children, false);
-      const view = wHits.length
-        ? this.wireSystem.views.get(wHits[0].object.userData.wire)
-        : this.pickWire(e.clientX, e.clientY);
-      if (view) {
-        this.selectWire(view);
-        return true;
-      }
-    }
-
-    // 接线中点空白：取消本次接线
-    if (this.rails.pendingWire) {
-      this.cancelWire();
-      this.ui.toast("已取消接线");
+    const wHits = this.raycaster.intersectObjects(this.wireSystem.group.children, false);
+    const view = wHits.length
+      ? this.wireSystem.views.get(wHits[0].object.userData.wire)
+      : this.pickWire(e.clientX, e.clientY);
+    if (view) {
+      this.selectWire(view);
       return true;
     }
     this.selectWire(null);
@@ -856,11 +843,11 @@ export class App {
       }
       return;
     }
-    const junction = this._wireJunctionPress;
-    if (junction?.pointerId === e.pointerId) {
-      if (!movedPastTap(junction, e)) return;
-      this._wireJunctionPress = null;
-      this.beginWire(junction.group, junction.pinIndex);
+    const press = this._wirePress;
+    if (press) {
+      if (press.pointerId !== e.pointerId) return;
+      if (!press.moved && !movedPastWireTap(press, e)) return;
+      press.moved = true;
     }
     if (this._momentary) return;
     if (this.rails.dragging) {
@@ -902,11 +889,38 @@ export class App {
     const p = this.pick();
     const ng = p ? p.group : null;
     if (ng !== this.hover) {
-      if (this.hover) setPinsVisible(this.hover, this.hover === this.rails.selection);
+      if (this.hover) setPinsVisible(this.hover, !!this.rails.pendingWire || this.hover.userData.elementId === this.rails.selection);
       this.hover = ng;
       if (this.hover) setPinsVisible(this.hover, true);
     }
     if (this.rails.pendingWire) this.updateWirePreview();
+  }
+
+  finishWirePointer(e) {
+    const press = this._wirePress;
+    if (!press || press.pointerId !== e.pointerId) return;
+    this._wirePress = null;
+    const pending = this.rails.pendingWire;
+    if (!pending) return;
+
+    // 捕获期间即使滑出画布或落到工具栏上也会收到 pointerup。
+    const dragged = press.moved || movedPastWireTap(press, e);
+    // The wire palette slides in after pointerdown. It must not swallow a
+    // captured drag to a terminal that was visible when the gesture began.
+    const onTarget = dragged || press.first ? this.pointerInsideCanvas(e.clientX, e.clientY) : this.overCanvas(e.clientX, e.clientY);
+    const hit = e.button === 0 && !this._activePtrs.size && onTarget && this.pickPin(e.clientX, e.clientY);
+    // 只能从起点拖出；轻点则必须在按下的同一端子上松手。
+    if (!hit || (dragged ? !press.fromSource : hit.pin !== press.pin)) {
+      this.cancelWire();
+      return;
+    }
+    if (press.first && !dragged) {
+      // 已接线的端子也能作为分支起点，同时保留显式断线入口。
+      const wires = this.wiresAtPin(pending.id, pending.pinIndex);
+      this.showWireDisconnect(wires, { keepPending: true });
+      return;
+    }
+    this.handlePin(hit.group, hit.pin.userData.pinIndex);
   }
 
   finishComponentPointer(event, cancelled = false) {
@@ -1014,16 +1028,11 @@ export class App {
   async instantiate(el, preparedGroup) {
     const group = preparedGroup || await createComponent(el.modelId);
     group.userData.elementId = el.id;
-    if (["Logic Input", "Logic Output"].includes(el.modelId)) {
-      const object = group.getObjectByName("LED屏幕");
-      if (object?.isMesh) {
-        object.geometry.computeBoundingBox();
-        group.userData.logicScreen = { object, center: object.geometry.boundingBox.getCenter(new THREE.Vector3()) };
-      }
-    }
     group.position.set(el.position.x, el.position.y, el.position.z);
     group.rotation.y = el.rotY || 0;
     this.world.scene.add(group);
+    // Picking and socket bounds may be queried before the first render.
+    group.updateWorldMatrix(true, true);
     this.elementObjects.set(el.id, group);
     this.syncBattery(el, group);
     this.syncPole(el, group);
@@ -1250,7 +1259,7 @@ export class App {
   // Logic Input: LEDGreen.Render(开关)——开关=1 绿光亮；Logic Output:
   // LEDRed.Render(状态)——状态 H 红光亮。LightColor 取自 prefab 序列化值
   // （绿 0.122/0.490/0，红 0.8/0.133/0）。OFF: 主体贴 LightColor 无自发光；
-  // ON: _Illumin≤0.75 自发光 + 光晕点光（intensity=Luminosity*2）。
+  // 灯珠自发光，局部柔光不照亮相邻导线。
   syncLED(el, group) {
     const g = group || this.elementObjects.get(el.id);
     if (!g) return;
@@ -1332,27 +1341,7 @@ export class App {
     // Logic Input's checked-in GLB currently has only the OFF button mesh.
     // Do not hide it when switching high; only toggle when both poses exist.
     if (input) setPosePairVisibility(g, "按钮-开", "按钮-关", on);
-    // LightHalo 光晕（Luminosity=1 → intensity 2；m_Range=0.05，
-    // 位置=GLB「Point Light」节点世界位，即 Unity LightHalo 局部 (5,0,0)）
-    let halo = g.userData.ledHalo;
-    if (on) {
-      if (!halo) {
-        halo = new THREE.PointLight(color.clone(), 2, 0.05, 2);
-        g.userData.ledHalo = halo;
-        g.add(halo);
-      }
-      const src = g.getObjectByName("Point Light") || mainNode;
-      if (src) {
-        const v = new THREE.Vector3();
-        src.getWorldPosition(v);
-        g.worldToLocal(v);
-        halo.position.copy(v);
-      }
-      halo.color.copy(color);
-      halo.intensity = 2;
-    } else if (halo) {
-      halo.intensity = 0;
-    }
+    g.userData.logicScreen?.set(on);
   }
 
   // Programmatic placement (also used by tests).
@@ -1425,6 +1414,7 @@ export class App {
     const view = this.rails.selWire;
     if (!view) return false;
     const wire = view.wire ?? view.mesh?.userData.wire;
+    if (this.rails.wireDeleteSelection?.includes(wire)) this.cancelWire();
     this.experiment.removeWire(wire);
     this.selectWire(null);
     this.syncWires();
@@ -1496,7 +1486,7 @@ export class App {
       this.autosave();
     }, "component-action-lock");
     lock.dataset.locked = String(locked);
-    action("翻转方向", `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V5h9v14ZM12 5v14h9V5Z" fill="currentColor" fill-rule="evenodd"/></svg>`, () => this.rotateBy(el.id, Math.PI));
+    action("翻转方向", `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 2 19h7zM15 5l7 14h-7zM12 3v3m0 4v4m0 4v3" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"/></svg>`, () => this.rotateBy(el.id, Math.PI));
     const interactionIcon = (kind) => {
       if (kind === "hold") return `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/></svg>`;
       return `<svg viewBox="0 0 24 24" aria-hidden="true"><g ${kind === "left" ? 'transform="translate(24 0) scale(-1 1)"' : ""} fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M2 17h20M6 14v3m12-3v3"/><path class="lever-open" d="m6 14 13-7"/><path class="lever-closed" d="M6 14h12"/></g></svg>`;
@@ -1750,6 +1740,9 @@ export class App {
   }
 
   deleteElement(id) {
+    if (this.rails.pendingWire?.id === id || this.rails.wireDeleteSelection?.some((w) => w.source === id || w.target === id)) {
+      this.cancelWire();
+    }
     if (this._vdialog?.el.id === id) this.closeValueDialog();
     if (this._momentary?.id === id) this.releaseMomentary();
     const g = this.elementObjects.get(id);
@@ -1786,9 +1779,8 @@ export class App {
     this.cancelWire();
     this.rails.pendingWire = { id: group.userData.elementId, pinIndex };
     const mesh = group.userData.pinMarkers[pinIndex];
-    mesh.visible = true;
+    for (const g of this.elementObjects.values()) setPinsVisible(g, true);
     highlightPin(mesh, true);
-    mesh.userData.hot = true;
     this.ui.showWireBar();
   }
 
@@ -1815,17 +1807,16 @@ export class App {
       return;
     }
     const w = this.experiment.addWire(pending.id, pending.pinIndex, id, pinIndex, this.wireColor);
-    this.clearWirePreview();
-    this.unmarkPendingPin();
-    this.rails.pendingWire = null;
+    this.cancelWire();
     if (w) {
       this.syncWires();
       this.scheduleSimulate();
     }
   }
 
-  showWireDisconnect(wires) {
-    this.cancelWire();
+  showWireDisconnect(wires, { keepPending = false } = {}) {
+    if (!wires.length) return; // 红叉只用于断开已有导线。
+    if (!keepPending) this.cancelWire();
     this.rails.wireDeleteSelection = wires;
     const keys = new Set();
     for (const wire of wires) {
@@ -1837,7 +1828,10 @@ export class App {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "wire-remove-pin";
-      button.innerHTML = '<span aria-hidden="true">×</span>';
+      button.innerHTML = `<svg aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke-width="5">
+        <path d="M4 8L28 28M4 28L28 5" stroke="#810e0a"/>
+        <path d="M4 5L28 25M4 25L28 2" stroke="#d51c12"/>
+      </svg>`;
       button.setAttribute("aria-label", "断开此导线");
       button.dataset.pin = key;
       let armed = false;
@@ -1868,17 +1862,23 @@ export class App {
   }
 
   updateWireDeletePins() {
-    if (!this.rails.wireDeleteSelection?.length) return;
+    if (!this.rails.wireDeleteSelection) return;
     const rect = this.canvas.getBoundingClientRect();
     for (const button of this.ui.removePins.children) {
       const [id, pinText] = button.dataset.pin.split(":");
       const group = this.elementObjects.get(id);
       const world = group && pinWorld(group, Number(pinText));
       if (!world) { button.hidden = true; continue; }
-      world.project(this.world.camera);
+      const camera = this.world.camera;
+      const distance = -world.clone().applyMatrix4(camera.matrixWorldInverse).z;
+      const size = clamp(0.025 * rect.height * camera.projectionMatrix.elements[5] / (2 * distance), 18, 54);
+      button.style.setProperty("--cross-size", `${size}px`);
+      world.project(camera);
       button.hidden = world.z < -1 || world.z > 1;
       button.style.left = `${rect.left + (world.x + 1) * rect.width / 2}px`;
-      button.style.top = `${rect.top + (1 - world.y) * rect.height / 2}px`;
+      const y = rect.top + (1 - world.y) * rect.height / 2;
+      const offset = Math.max(23, size * 1.1);
+      button.style.top = `${y < offset + 20 ? y + offset : y - offset}px`;
     }
   }
 
@@ -1889,14 +1889,12 @@ export class App {
     if (!pending) return;
     const pgrp = this.elementObjects.get(pending.id);
     const m = pgrp?.userData.pinMarkers[pending.pinIndex];
-    if (m) {
-      highlightPin(m, false);
-      m.userData.hot = false;
-    }
+    if (m) highlightPin(m, false);
+    for (const [id, g] of this.elementObjects) setPinsVisible(g, id === this.rails.selection || g === this.hover);
   }
 
   cancelWire() {
-    this._wireJunctionPress = null;
+    this._wirePress = null;
     this.rails.wireDeleteSelection = null;
     this.ui.removePins.classList.add("hidden");
     this.unmarkPendingPin();
@@ -1912,18 +1910,22 @@ export class App {
     const a = pinWorld(g, pending.pinIndex);
     const pt = this.planePoint() || a;
     if (!this._wirePreview) {
-      const geo = new THREE.BufferGeometry().setFromPoints([a, pt]);
-      const mat = new THREE.LineBasicMaterial({ color: 0x2f7de1 });
-      this._wirePreview = new THREE.Line(geo, mat);
+      const mat = new THREE.MeshBasicMaterial({ color: 0x2f7de1 });
+      this._wirePreview = new THREE.Mesh(this.wireSystem.previewGeometry, mat);
       this.world.scene.add(this._wirePreview);
     }
-    this._wirePreview.geometry.setFromPoints([a, pt]);
+    const preview = this._wirePreview;
+    // 只沿圆柱轴向拉伸，横截面与接好后的导线保持一致。
+    preview.scale.y = a.distanceTo(pt);
+    preview.visible = preview.scale.y > 0;
+    if (!preview.visible) return;
+    preview.position.lerpVectors(a, pt, 0.5);
+    preview.quaternion.setFromUnitVectors(preview.up, pt.sub(a).normalize());
   }
 
   clearWirePreview() {
     if (this._wirePreview) {
       this.world.scene.remove(this._wirePreview);
-      this._wirePreview.geometry.dispose();
       this._wirePreview.material.dispose();
       this._wirePreview = null;
     }
@@ -2379,14 +2381,8 @@ export class App {
       if (!group) continue;
       this.syncLED(el, group);
       const stats = el.statistics || {};
-      const screen = group.userData.logicScreen;
       let text, world, kind;
-      if (screen) {
-        const high = el.modelId === "Logic Input" ? switchState(el) : Number(stats.状态 ?? el.properties.状态);
-        text = high ? "HIGH" : "LOW";
-        world = screen.object.localToWorld(screen.center.clone());
-        kind = "logic-screen";
-      } else if (el.modelId === "Multimeter") {
+      if (el.modelId === "Multimeter") {
         // Its GLB has no separate display mesh; keep the digital readout available.
         text = multimeterDisplay(el, stats);
         kind = "meter-screen";

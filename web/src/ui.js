@@ -3,6 +3,33 @@ import { thumbnail } from "./components.js";
 import { StatisticsChart } from "./chart.js";
 import { isDoubleThrow, switchState } from "./interactions.js";
 import { multimeterDisplay } from "./meters.js";
+import { DIGITAL_CIRCUIT_MODELS, defaultProps } from "./state.js";
+
+function summaryProperties({ modelId, properties }) {
+  const low = properties.低电平 ?? properties.低电平电压 ?? properties.低电准位 ?? properties.Ll;
+  const high = properties.高电平 ?? properties.高电平电压 ?? properties.高电准位 ?? properties.Hl;
+  if (!DIGITAL_CIRCUIT_MODELS.has(modelId) && modelId !== "Comparator" && (low == null || high == null)) return properties;
+
+  // 缺省电平只用于摘要，不把显示值写入旧存档或仿真参数。
+  const defaults = defaultProps(modelId);
+  return {
+    低电平: low ?? defaults.低电准位 ?? defaults.Ll ?? 0,
+    高电平: high ?? defaults.高电准位 ?? defaults.Hl ?? 3,
+  };
+}
+
+const summaryNumber = new Intl.NumberFormat("en-US", { useGrouping: false, maximumFractionDigits: 2 });
+const summaryScientific = new Intl.NumberFormat("en-US", { notation: "scientific", maximumSignificantDigits: 3 });
+
+function formatSummaryValue(value) {
+  const n = typeof value === "string" && value.trim() ? Number(value) : value;
+  if (!Number.isFinite(n)) return String(value ?? "");
+  if (n === 0) return "0";
+  const magnitude = Math.abs(n);
+  // Keep small capacitances and transistor parameters visible without rounding them to zero.
+  if (magnitude < 0.001 || magnitude >= 1e7) return summaryScientific.format(n).toLowerCase();
+  return magnitude < 1 ? String(Number(n.toPrecision(3))) : summaryNumber.format(n);
+}
 
 export function formatDisplayByte(statistics = {}) {
   const value = Number(statistics["十进制"]) || 0;
@@ -381,6 +408,7 @@ export class UI {
     const title = document.createElement("div");
     title.className = "summary-title";
     title.textContent = element.label;
+    title.title = element.label;
     const head = document.createElement("div");
     head.className = "summary-head";
     head.append(title);
@@ -397,16 +425,17 @@ export class UI {
       head.appendChild(button);
     }
     this.componentSummary.appendChild(head);
-    const stats = Object.entries(element.properties).filter(([key]) => key !== "拔出" && !(key === "开关" && isDoubleThrow(element.modelId))).slice(0, 2);
+    const stats = Object.entries(summaryProperties(element)).filter(([key]) => key !== "拔出" && !(key === "开关" && isDoubleThrow(element.modelId))).slice(0, 2);
     for (const [key, value] of stats) {
       const row = document.createElement("div");
       row.className = "summary-row";
-      const unit = units[key] || "";
+      const unit = key === "低电平" || key === "高电平" ? "V" : units[key] || "";
       const label = document.createElement("span");
       label.textContent = key;
+      label.title = key;
       const number = document.createElement("strong");
       number.dataset.summaryProperty = key;
-      number.textContent = key === "开关" ? switchState(element) : value;
+      number.textContent = formatSummaryValue(key === "开关" ? switchState(element) : value);
       const suffix = document.createElement("i");
       suffix.textContent = unit;
       row.append(label, number, suffix);
@@ -565,9 +594,10 @@ export class UI {
 
   updateSummaryValues(element) {
     if (this.componentSummary.dataset.id !== element.id) return;
+    const properties = summaryProperties(element);
     for (const node of this.componentSummary.querySelectorAll("[data-summary-property]")) {
       const key = node.dataset.summaryProperty;
-      const value = String(key === "开关" ? switchState(element) : element.properties[key]);
+      const value = formatSummaryValue(key === "开关" ? switchState(element) : properties[key]);
       if (node.textContent !== value) node.textContent = value;
     }
   }

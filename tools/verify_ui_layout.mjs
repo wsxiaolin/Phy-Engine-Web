@@ -276,11 +276,16 @@ try {
   await page.keyboard.up("Space");
   assert.equal(await summaryState.textContent(), "1");
   await select("Logic Input");
-  await switchButton("toggle").click();
   const label = (id) => page.locator(`#labels [data-component-id="${id}"]`);
-  await label(ids["Logic Output"]).filter({ hasText: /^(HIGH|H)$/ }).waitFor({ state: "attached" });
-  await switchButton("toggle").click();
-  await label(ids["Logic Output"]).filter({ hasText: /^(LOW|L)$/ }).waitFor({ state: "attached" });
+  const logicIds = [ids["Logic Input"], ids["Logic Output"]];
+  for (const expected of ["HIGH", "LOW"]) {
+    await switchButton("toggle").click();
+    await page.waitForFunction(({ logicIds, expected }) => logicIds.every((id) =>
+      window.__app.elementObjects.get(id)?.userData.logicScreen?.text === expected), { logicIds, expected });
+    for (const id of logicIds) {
+      assert.equal(await label(id).count(), 0, `Logic component ${id} must not show a floating label at ${expected}`);
+    }
+  }
   await select("Multimeter");
   await showDetails();
   assert.notEqual(await page.locator('[data-property="屏显读数"] .stat').textContent(), "—");

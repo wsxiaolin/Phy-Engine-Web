@@ -14,11 +14,15 @@ const layouts = {
   'Multiplier': [[[0, 'a0'], [1, 'a1'], [2, 'b0'], [3, 'b1']], [[4, 'p0'], [5, 'p1'], [6, 'p2'], [7, 'p3']]],
   'Comparator': [[[0, 'A'], [1, 'B', 2]], [[2, 'o', 1]]],
   'Schmitt Trigger': [[[1, 'i']], [[0, 'o', 0]]],
-  '8bit Input': [[[0, 'b7'], [1, 'b6'], [2, 'b5'], [3, 'b4'], [4, 'b3'], [5, 'b2'], [6, 'b1'], [7, 'b0']]],
-  '8bit Display': [[[0, 'b7'], [1, 'b6'], [2, 'b5'], [3, 'b4'], [4, 'b3'], [5, 'b2'], [6, 'b1'], [7, 'b0']]],
   // Standard DIP numbers minus one. The 555 is a visual-only model in this runtime.
   '555 Timer': [[[1, 'Trig'], [2, 'Out'], [3, 'Reset'], [0, 'Ground']], [[7, 'V+'], [6, 'Dis'], [5, 'Thr'], [4, 'Ctrl']]],
 };
+
+// Generated silk is already upright from the default camera (-Z), unlike
+// imported models. Keep its numbered sockets in that same local frame.
+export function placementRotation(modelId) {
+  return Object.hasOwn(layouts, modelId) || modelId === 'Logic Input' || modelId === 'Logic Output' ? 0 : Math.PI;
+}
 
 export const LOGIC_TRAY_ORDER = [
   'Square Source', 'Logic Input', 'Logic Output', 'No Gate', 'And Gate', 'Or Gate', 'Nor Gate', 'Nand Gate',

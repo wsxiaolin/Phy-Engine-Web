@@ -49,6 +49,7 @@ const context = vm.createContext({
   METER_MODELS: new Set(),
   pinsOf: (modelId) => Array.from({ length: ({ "8bit Input": 8, "8bit Display": 8, Resistor: 2, Comparator: 3, "Logic Input": 1, "Logic Output": 1, "Schmitt Trigger": 2 })[modelId] || 0 }),
 });
+vm.runInContext(strip(source("logic-chip-layout.js")), context);
 vm.runInContext(strip(source("interactions.js")), context);
 vm.runInContext(strip(source("state.js")) + "\nglobalThis.Experiment = Experiment;", context);
 vm.runInContext(strip(source("ui.js")) + "\nglobalThis.UI = UI; globalThis.formatDisplayByte = formatDisplayByte;", context);
@@ -391,12 +392,16 @@ test("plain taps dispatch once while drag, cancellation, foreign pointers and lo
 
 test("terminal presses and pending wires never dispatch component taps", () => {
   const h = interactionApp("Logic Input");
-  let pins = 0;
-  h.app.pickPin = () => ({ group: h.group, pin: { userData: { pinIndex: 0 } } });
-  h.app.handlePin = () => pins++;
+  const pin = { userData: { pinIndex: 0 } };
+  h.app.pickPin = () => ({ group: h.group, pin });
+  h.app.overCanvas = () => true;
+  h.app.ui.toast = () => {};
+  h.app.ui.removePins = new Element(document);
+  h.app.updateWireDeletePins = () => {};
+  h.app.beginWire = (group, pinIndex) => { h.app.rails.pendingWire = { id: group.userData.elementId, pinIndex }; };
   h.canvas.emit("pointerdown", h.pointer());
   h.canvas.emit("pointerup", h.pointer());
-  assert.equal(pins, 1);
+  assert.deepEqual(h.app.rails.pendingWire, { id: h.el.id, pinIndex: 0 });
   assert.equal(h.el.properties.开关, 0);
   h.app.pickPin = () => null;
   h.app.rails.pendingWire = { id: "other", pinIndex: 0 };
