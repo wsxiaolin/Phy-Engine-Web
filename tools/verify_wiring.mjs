@@ -62,6 +62,10 @@ try {
     await clickPin(page, tap, ids.battery, 1);
     assert.deepEqual(await pending(page), { id: ids.battery, pinIndex: 1 }, "First click must start wiring without selecting the body first");
     assert.equal((await wires(page)).length, 0);
+    await page.getByRole("button", { name: "取消接线", exact: true }).click();
+    assert.equal(await pending(page), null);
+    assert.equal((await wires(page)).length, 0);
+    await clickPin(page, tap, ids.battery, 1);
     assert.equal(await page.getByRole("button", { name: "蓝色导线" }).getAttribute("aria-pressed"), "true");
     await clickPin(page, tap, ids.resistor, 0);
     const [wire] = await wires(page);

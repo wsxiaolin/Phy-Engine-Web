@@ -342,6 +342,9 @@ body.side-open #app {
   background: #fff;
   box-shadow: inset 0 0 0 2px #3285c650;
 }
+.pcard.unsupported {
+  box-shadow: inset 0 0 0 1px var(--danger);
+}
 .pcard:active {
   transform: translateY(1px);
 }
@@ -1311,7 +1314,8 @@ body.chart-open .toolcol.left {
   z-index: 18;
   top: 0;
   right: calc(40 * var(--u));
-  width: min(29.1vw, 610px);
+  width: clamp(220px, 33vw, 680px);
+  white-space: nowrap;
   padding: calc(16 * var(--u)) calc(34 * var(--u));
   border-radius: 0 0 calc(40 * var(--u)) calc(40 * var(--u));
   background: #fff0d9ef;
@@ -1321,7 +1325,13 @@ body.chart-open .toolcol.left {
 }
 .summary-head { display: flex; align-items: center; gap: calc(16 * var(--u)); }
 .summary-title { font-size: clamp(15px, calc(48 * var(--u)), 38px); }
+.summary-title, .summary-row span, .summary-row strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .summary-head button {
+  flex-shrink: 0;
   display: grid;
   place-items: center;
   width: max(32px, calc(62 * var(--u)));
@@ -1334,7 +1344,7 @@ body.chart-open .toolcol.left {
 }
 .summary-head button:last-child { margin-left: auto; color: var(--danger); }
 .summary-head svg { width: 100%; }
-.summary-row { display: grid; grid-template-columns: 1fr auto calc(46 * var(--u)); align-items: baseline; gap: calc(20 * var(--u)); padding: calc(9 * var(--u)) 0; font-size: clamp(13px, calc(42 * var(--u)), 32px); }
+.summary-row { display: grid; grid-template-columns: minmax(4em, 1fr) minmax(0, max-content) 1.3em; align-items: baseline; gap: calc(20 * var(--u)); padding: calc(9 * var(--u)) 0; font-size: clamp(13px, calc(42 * var(--u)), 32px); }
 .summary-row strong { color: var(--blue); font: 700 1.08em Georgia, serif; }
 .summary-row i { color: #777; font: normal 1em Georgia, serif; }
 .component-actions {
@@ -1377,8 +1387,8 @@ body.chart-open .toolcol.left {
 .wire-remove-pin {
   position: absolute;
   transform: translate(-50%, -50%);
-  width: 28px;
-  height: 28px;
+  width: max(34px, var(--cross-size));
+  height: max(34px, var(--cross-size));
   display: grid;
   place-items: center;
   padding: 0;
@@ -1387,15 +1397,11 @@ body.chart-open .toolcol.left {
   pointer-events: auto;
   cursor: pointer;
 }
-.wire-remove-pin span {
-  width: 17px;
-  height: 17px;
-  border: 2px solid #fff;
-  border-radius: 50%;
-  background: #ed3033;
-  color: #fff;
-  font: 700 14px/13px sans-serif;
-  box-shadow: 0 2px 5px #0008;
+.wire-remove-pin[hidden] { display: none; }
+.wire-remove-pin svg {
+  width: var(--cross-size);
+  height: var(--cross-size);
+  overflow: visible;
   pointer-events: none;
 }
 #works-panel.panel {
@@ -1433,7 +1439,7 @@ body.chart-open .toolcol.left {
   .component-summary { z-index: 19; }
   .component-actions { z-index: 19; gap: 12px; }
   #works-panel.panel { width: min(88%, 420px); }
-  .component-summary { width: min(69%, 360px); }
+  .component-summary { width: min(74%, 390px); }
   #wirebar { right: calc(200 * var(--u)); max-width: calc(100% - 240 * var(--u)); }
   #speed-bar.speed-bar { right: calc(200 * var(--u)); }
 }

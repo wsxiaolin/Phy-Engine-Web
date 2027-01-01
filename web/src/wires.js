@@ -2,6 +2,8 @@ import * as THREE from "three";
 import { WIRE_COLORS } from "./catalog.js";
 import { pinWorld } from "./components.js";
 
+const WIRE_RADIUS = 0.0025;
+
 export function wireColorHex(name) {
   const c = WIRE_COLORS.find((w) => w.name === name);
   return c ? c.hex : WIRE_COLORS[1].hex;
@@ -143,7 +145,7 @@ export class WireSystem {
     this.group.name = "wires";
     scene.add(this.group);
     this.views = new Map(); // wire data -> { mesh }
-    this.tubeGeo = new THREE.CylinderGeometry(0.004, 0.004, 1, 6, 1, true);
+    this.previewGeometry = new THREE.CylinderGeometry(WIRE_RADIUS, WIRE_RADIUS, 1, 6, 1, true);
   }
 
   colorOf(wire) {
@@ -184,7 +186,7 @@ export class WireSystem {
       let view = this.views.get(wire);
       const curve = buildWirePath(pa, pb, obstacles);
       if (!view) {
-        const geometry = new THREE.TubeGeometry(curve, 24, 0.0025, 6, false);
+        const geometry = new THREE.TubeGeometry(curve, 24, WIRE_RADIUS, 6, false);
         const material = new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.0 });
         const mesh = new THREE.Mesh(geometry, material);
         mesh.castShadow = true;
@@ -194,7 +196,7 @@ export class WireSystem {
       } else {
         view.curve = curve;
         view.mesh.geometry.dispose();
-        view.mesh.geometry = new THREE.TubeGeometry(curve, 24, 0.0025, 6, false);
+        view.mesh.geometry = new THREE.TubeGeometry(curve, 24, WIRE_RADIUS, 6, false);
         view.mesh.material.color.setHex(color);
       }
     }

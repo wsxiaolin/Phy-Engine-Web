@@ -1,3 +1,4 @@
+import { placementRotation } from "./logic-chip-layout.js";
 import { interactionProperties } from "./interactions.js";
 
 // Experiment document: the same Elements/Wires structure stored in a .plsave
@@ -9,6 +10,14 @@ function newId(modelId) {
   const rnd = Math.random().toString(16).slice(2, 10);
   return `${modelId.replace(/\W/g, "")}-${Date.now().toString(36)}-${_idCounter}-${rnd}`;
 }
+
+export const DIGITAL_CIRCUIT_MODELS = new Set([
+  "Logic Input", "Logic Output", "8bit Input", "8bit Display",
+  "Or Gate", "And Gate", "Nand Gate", "Nor Gate", "Xor Gate", "Xnor Gate",
+  "Imp Gate", "Nimp Gate", "Yes Gate", "No Gate", "Schmitt Trigger",
+  "JK Flipflop", "T Flipflop", "Real-T Flipflop", "Multiplier", "D Flipflop",
+  "Half Adder", "Full Adder", "Half Subtractor", "Full Subtractor", "Counter", "Random Generator",
+]);
 
 // Sensible starting properties so freshly placed parts build in the engine.
 const DEFAULT_PROPS = {
@@ -62,7 +71,7 @@ export class Experiment {
     this.wires = [];
   }
 
-  addElement({ modelId, label, position, rotY = 0, properties = {}, statistics = {}, identifier = null, broken = false, locked = false }) {
+  addElement({ modelId, label, position, rotY = placementRotation(modelId), properties = {}, statistics = {}, identifier = null, broken = false, locked = false }) {
     const el = {
       id: identifier || newId(modelId),
       modelId,
