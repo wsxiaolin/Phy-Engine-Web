@@ -89,7 +89,8 @@ try {
   await page.mouse.click(520, 420);
   await page.waitForFunction(() => window.__app.experiment.elements.length === 1);
   const elementId = await page.evaluate(() => window.__app.experiment.elements[0].id);
-  await page.evaluate((id) => window.__app.select(id), elementId);
+  // Placement adds the element before its GLB loads; let commitPlacing select it.
+  await page.waitForFunction((id) => window.__app.elementObjects.has(id) && window.__app.rails.selection === id, elementId);
   assert.equal(await visible("#component-summary"), true);
   assert.equal(await visible("#inspector"), false);
   assert.equal(await visible(".component-actions"), true);
