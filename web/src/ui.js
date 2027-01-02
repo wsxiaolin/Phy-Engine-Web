@@ -337,6 +337,8 @@ export class UI {
         card.title = item.ModelID + (isSupported(item.ModelID) ? "" : "（引擎暂不支持，仅摆放）");
         const img = document.createElement("img");
         img.className = "thumb";
+        // Static previews come from the raw GLB, before the X_MIRROR correction in components.js.
+        if (item.ModelID === "Student Source") img.style.transform = "scaleX(-1)";
         img.alt = ""; // The visible label also names the button if its preview is missing.
         img.loading = "lazy";
         img.decoding = "async";

@@ -22,6 +22,12 @@ async function template(modelId) {
     if (!entry) throw new Error("unknown model: " + modelId);
     const gltf = await loader.loadAsync(modelAssetURL(`components/${entry.glb}`));
     const src = gltf.scene;
+    // This prefab already matches the catalog's X coordinates. Undo the export
+    // reflection before cloning so the labels, knobs and sockets stay together.
+    if (modelId === "Student Source") {
+      const mirror = src.getObjectByName("X_MIRROR");
+      if (mirror) mirror.scale.x = Math.abs(mirror.scale.x);
+    }
     src.traverse((o) => {
       if (o.isMesh) {
         o.castShadow = true;

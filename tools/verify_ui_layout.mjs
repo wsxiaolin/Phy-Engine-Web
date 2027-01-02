@@ -72,6 +72,9 @@ try {
   near(add.x, 1200); near(add.y, 720); near(add.width, 60);
   const palette = await page.locator("#palette").boundingBox();
   near(palette.x, 145); near(palette.y, 627); near(palette.width, 1035);
+  const previewScaleX = await page.locator(".pcard .thumb").evaluateAll(images =>
+    images.slice(0, 3).map(img => new DOMMatrixReadOnly(getComputedStyle(img).transform).a));
+  assert.deepEqual(previewScaleX, [1, -1, 1], "Only the raw Student Source preview needs an X flip");
   await screenshot("palette");
   await page.click('#palette-tabs [role="tab"]:nth-child(2)');
   assert.equal(await page.locator('#palette-tabs [aria-selected="true"]').textContent(), "仪器仪表");
@@ -359,6 +362,30 @@ try {
   assert.equal(await page.locator('[data-property="屏显读数"] .stat').textContent(), "—");
   assert.equal(await label(ids["Simple Switch"]).count(), 0, "Ordinary components must not show floating measurements");
   console.log("PASS live logic screens, multimeter readout and editable switch settings");
+
+  await frames.evaluate((f) => f.setLive(false));
+  const supply = await page.evaluate(async () => {
+    const app = window.__app;
+    app.clearDocument();
+    const el = await app.addPart("Student Source", 0, 0);
+    const group = app.elementObjects.get(el.id);
+    const point = (x, y, z) => group.localToWorld(group.position.clone().set(x, y, z));
+    const { camera, controls } = app.world;
+    controls.minDistance = 0.3;
+    camera.position.copy(point(0, 0.12, 0.39));
+    controls.target.copy(point(0, 0.068, 0));
+    controls.update();
+    // Sample the title strip from the front. Its atlas reads left to right.
+    const direction = point(0, 0, -1).sub(point(0, 0, 0)).normalize();
+    const u = [-0.035, 0.035].map(x => {
+      app.raycaster.set(point(x, 0.12, 0.3), direction);
+      return app.raycaster.intersectObject(group.getObjectByName("Box003"))[0].uv.x;
+    });
+    return { u, sockets: group.userData.pinLocal.map(p => Math.round(p.x * 1000)) };
+  });
+  assert.ok(supply.u[0] < supply.u[1], "Student Source panel text must not be mirrored");
+  assert.deepEqual(supply.sockets, [-112, -71, 15, 66], "DC and AC sockets must match catalog X positions (mm)");
+  await screenshot("student-source");
   const { draws, idle } = await frames.evaluate((f) => f.stats());
   console.log(`Layout rendering after startup: ${draws} draws, ${idle} idle redraws avoided`);
   if (process.env.REQUIRE_WEBGL === "1") {
