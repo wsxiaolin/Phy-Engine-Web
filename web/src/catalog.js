@@ -1,4 +1,5 @@
 import { chipBoardPins, LOGIC_TRAY_ORDER } from "./logic-chip-layout.js";
+import { modelAssetURL } from "./model-assets.js";
 
 // Component catalogue + chip pin conventions extracted from the Unity project.
 
@@ -20,8 +21,8 @@ async function fetchJson(path) {
 export async function loadCatalog() {
   if (_catalog) return _catalog;
   const [cat, chips] = await Promise.all([
-    fetchJson(`${import.meta.env.BASE_URL}assets/catalog.json`),
-    fetchJson(`${import.meta.env.BASE_URL}assets/chips.json`),
+    fetchJson(modelAssetURL("catalog.json")),
+    fetchJson(modelAssetURL("chips.json")),
   ]);
   _catalog = cat;
   _chips = chips;

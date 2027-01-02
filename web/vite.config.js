@@ -1,7 +1,8 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { optimizeComponentTextures } from "../tools/optimize-component-textures.mjs";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const build = path.resolve(root, "../build");
@@ -14,6 +15,7 @@ const MIME = {
   ".gltf": "model/gltf+json",
   ".json": "application/json",
   ".png": "image/png",
+  ".webp": "image/webp",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".bin": "application/octet-stream",
@@ -61,16 +63,23 @@ function buildArtefacts() {
         next();
       });
     },
-    closeBundle() {
+    // Only write production output, never when a dev/generator server closes.
+    writeBundle({ dir: outDir }) {
       for (const [prefix, dir] of Object.entries(mounts)) {
-        fs.cpSync(dir, path.join(root, "dist", prefix.replace(/^\//, "")), { recursive: true });
+        fs.cpSync(dir, path.join(outDir, prefix.slice(1)), { recursive: true });
+      }
+      if (process.env.PHY_KEEP_EMBEDDED_TEXTURES !== "1") {
+        optimizeComponentTextures(path.join(outDir, "assets"));
       }
     },
   };
 }
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   base: "./",
+  define: {
+    "import.meta.env.MODEL_BASE_URL": JSON.stringify(loadEnv(mode, root, "MODEL_BASE_URL").MODEL_BASE_URL || ""),
+  },
   plugins: [buildArtefacts()],
   server: {
     host: true,
@@ -109,4 +118,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

@@ -1,5 +1,5 @@
 import { categories, itemsIn, isSupported, WIRE_COLORS } from "./catalog.js";
-import { thumbnail } from "./components.js";
+import { thumbnailURL } from "./model-assets.js";
 import { StatisticsChart } from "./chart.js";
 import { isDoubleThrow, switchState } from "./interactions.js";
 import { multimeterDisplay } from "./meters.js";
@@ -324,20 +324,12 @@ export class UI {
     bar.addEventListener("touchcancel", end, { passive: true });
   }
 
-  enablePaletteThumbnails() {
-    this._paletteThumbnailsReady = true;
-    this._loadVisibleThumbnails?.();
-  }
-
   buildPalette(onPick, onDragStart) {
     const cats = categories();
     this.tabsEl.innerHTML = "";
     let active = cats[0];
     const render = () => {
-      const token = Symbol();
-      this._renderToken = token;
       this.cardsEl.innerHTML = "";
-      const jobs = [];
       for (const item of itemsIn(active)) {
         const card = document.createElement("button");
         card.type = "button";
@@ -345,7 +337,14 @@ export class UI {
         card.title = item.ModelID + (isSupported(item.ModelID) ? "" : "（引擎暂不支持，仅摆放）");
         const img = document.createElement("img");
         img.className = "thumb";
-        img.alt = item.FriendlyName || item.ModelID;
+        img.alt = ""; // The visible label also names the button if its preview is missing.
+        img.loading = "lazy";
+        img.decoding = "async";
+        const preview = thumbnailURL(item.glb);
+        const hidePreview = () => { img.style.visibility = "hidden"; };
+        img.addEventListener("error", hidePreview, { once: true });
+        if (preview) img.src = preview;
+        else hidePreview();
         const name = document.createElement("div");
         name.className = "pname";
         name.textContent = item.FriendlyName || item.ModelID;
@@ -359,24 +358,7 @@ export class UI {
         // 拖拽上桌：pointerdown 记录起点，由 App 在 window 级判定拖拽意图
         if (onDragStart) card.addEventListener("pointerdown", (e) => onDragStart(item, e));
         this.cardsEl.appendChild(card);
-        jobs.push(async () => {
-          if (this._renderToken !== token) return;
-          try {
-            const url = await thumbnail(item.ModelID);
-            if (this._renderToken === token) img.src = url;
-          } catch { /* Component names remain available without thumbnails. */ }
-        });
       }
-      this._loadVisibleThumbnails = () => {
-        // Yield between GPU readbacks to keep menu input responsive in software rendering.
-        const next = async () => {
-          if (this._renderToken !== token || !jobs.length) return;
-          await jobs.shift()();
-          setTimeout(next, 0);
-        };
-        if (jobs.length) setTimeout(next, 0);
-      };
-      if (this._paletteThumbnailsReady) this._loadVisibleThumbnails();
       this.cardsEl.scrollLeft = 0;
     };
     this.tabsEl.setAttribute("role", "tablist");

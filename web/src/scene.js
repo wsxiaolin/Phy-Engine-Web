@@ -3,6 +3,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { notifyPortalProgress } from "./embed-bridge.js";
+import { modelAssetURL } from "./model-assets.js";
 
 export const TABLE_Y = 0.78; // room.glb table top height (metres, Y-up)
 export const TABLE_BOUNDS = { x: 0.78, z: 0.72 }; // half extents of usable table area
@@ -99,7 +100,7 @@ function makeSkyTexture(renderer) {
 export async function loadRoom(roomGroup) {
   notifyPortalProgress("scene", "loading");
   const loader = new GLTFLoader();
-  const gltf = await loader.loadAsync(`${import.meta.env.BASE_URL}assets/room.glb`);
+  const gltf = await loader.loadAsync(modelAssetURL("room.glb"));
   const root = gltf.scene;
   // GLB 与 Unity 客户端左右镜像：X 翻转回 Unity 朝向（百叶帘在左、窗帘在右、
   // 与客户端截图一致）。翻转会使面片绕序反向，故室内网格统一双面渲染。

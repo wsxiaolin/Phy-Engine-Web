@@ -19,6 +19,7 @@ function source(file) {
     .replaceAll("import.meta.env.BASE_URL", '""');
 }
 const catalog = vm.createContext({
+  modelAssetURL: path => `assets/${path}`,
   fetch: async url => ({ ok: true, json: () => JSON.parse(asset(url.slice("assets/".length))) }),
 });
 vm.runInContext(source("catalog"), catalog);
