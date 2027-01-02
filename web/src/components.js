@@ -4,6 +4,7 @@ import { detailLogicChip } from "./logic-chip-model.js";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { byId, chipSpec, pinsOf } from "./catalog.js";
+import { modelAssetURL } from "./model-assets.js";
 import { isByteBoard } from "./catalog.js";
 import { terminalSocket } from "./terminal-sockets.js";
 import { multimeterMode, MULTIMETER_MODES } from "./meters.js";
@@ -19,7 +20,7 @@ async function template(modelId) {
   try {
     const entry = byId(modelId);
     if (!entry) throw new Error("unknown model: " + modelId);
-    const gltf = await loader.loadAsync(`${import.meta.env.BASE_URL}assets/components/${entry.glb}`);
+    const gltf = await loader.loadAsync(modelAssetURL(`components/${entry.glb}`));
     const src = gltf.scene;
     src.traverse((o) => {
       if (o.isMesh) {

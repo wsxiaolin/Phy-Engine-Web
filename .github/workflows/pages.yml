@@ -31,6 +31,8 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci --prefix web
       - run: npm run build --prefix web
+        env:
+          MODEL_BASE_URL: ${{ vars.MODEL_BASE_URL }}
       - name: Require a non-empty site
         run: test -s web/dist/index.html
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3

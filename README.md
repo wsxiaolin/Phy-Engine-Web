@@ -78,6 +78,14 @@ python3 tools/extract_room.py
 
 Review the generated catalogue and GLB files before committing asset changes. See [HANDOVER.md](docs/HANDOVER.md) for the extraction and coordinate-system notes.
 
+### Component previews and shared textures
+
+By default, the palette reads `assets/thumbnails/<GLB stem>.webp` relative to Vite's frontend base. An optional `MODEL_BASE_URL` selects a separate [model asset root](docs/MODEL_CDN.md) for previews, catalog, chips, room and components without changing the frontend, API or WASM base. The GitHub Pages build reads the same repository variable; leave it unset for same-origin hosting. Run `node tools/verify_component_assets.mjs [outDir]` after building to compare geometry and texture bytes with the sources.
+
+These 240×160 previews are checked in under `build/assets/thumbnails/`; a missing preview leaves the name and button usable and never loads a model. Refresh the matching offline renders in `build/refshot/` when models change, then run `python3 tools/generate_component_thumbnails.py` with Pillow and WebP support. The generator uses the reference panel of the existing comparison for the missing Yes Gate render and preserves the square-wave icon. The renders are offline references, not live snapshots of dynamically added chip markings or sockets. Normal Vite builds require neither Python nor a browser.
+
+Development serves the original LFS models. Production builds externalize identical PNG/JPEG payloads of at least 8 KiB shared across models, without re-encoding them. Only the extractor's supported single-buffer layout is repacked; other GLBs stay intact. Keep `assets/components/textures/` next to the built GLBs: image URIs resolve against the GLB URL, not the page. For a self-contained GLB build set `PHY_KEEP_EMBEDDED_TEXTURES=1` before `npm run build --prefix web`. This switch does not alter the source models or affect the thumbnails. Byte deduplication does not repair pre-existing texture encoding issues, notably the embedded PSD labelled PNG in `Resistance_Box.glb`.
+
 ## Portal embedding
 
 The editor uses a small `postMessage` protocol defined in `web/src/embed-bridge.js`. A same-origin host loads `embed.html?portal=1` relative to the editor deployment path, waits for `editor:ready`, then sends serialized circuit documents using `editor:load`. It can request a current document with `editor:snapshot`. Requests and responses carry the channel `plweb2:phy-engine-web:v1` and an id. The bridge checks both the parent window and origin before handling messages. Community API calls are forwarded to the parent while embedded.

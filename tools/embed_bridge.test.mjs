@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { modelAssetURL } from '../web/src/model-assets.js';
 
 const bridgeSource = (await readFile(new URL('../web/src/embed-bridge.js', import.meta.url), 'utf8')).replaceAll('export function', 'function');
 const appSource = await readFile(new URL('../web/src/app.js', import.meta.url), 'utf8');
@@ -26,7 +27,7 @@ function harness(app = {}, { connect = true } = {}) {
     addEventListener: (type, handler) => { (handlers[type] ||= []).push(handler); },
   };
   const context = vm.createContext({
-    window, location: { origin, search: '?portal=1' }, URLSearchParams, setTimeout, clearTimeout,
+    window, location: { origin, search: '?portal=1' }, URLSearchParams, setTimeout, clearTimeout, modelAssetURL,
     document: {
       createElement: () => ({ getContext: () => ({ drawImage() {} }), toDataURL: () => 'thumbnail' }),
       getElementById: () => null,
@@ -527,7 +528,7 @@ test('first-frame UI preparation failures are not attributed to the initialized 
 test('catalog loading preserves the HTTP status of a failed response', async () => {
   const catalogSource = await readFile(new URL('../web/src/catalog.js', import.meta.url), 'utf8');
   const run = async (fetchImpl) => {
-    const context = vm.createContext({ fetch: fetchImpl, Promise });
+    const context = vm.createContext({ fetch: fetchImpl, Promise, modelAssetURL });
     vm.runInContext(catalogSource.replace(/^import .*;\n/gm, '').replace(/^export /gm, '').replaceAll('import.meta.env.BASE_URL', '"./"'), context);
     return context.loadCatalog();
   };
